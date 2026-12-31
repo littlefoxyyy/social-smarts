@@ -1,7 +1,9 @@
-"""Claude, through the Claude Code program the user is already signed in to.
+"""Claude, through the Claude Code program.
 
-No API key is used. Claude Code is normally an agent that can run commands, so
-every call turns that off, and the call is stopped if anything is still on.
+It uses the account the user is signed in to, or the API key this app was given for
+hosting. A key found anywhere else is never used. Claude Code is normally an agent that
+can run commands, so every call turns that off, and the call is stopped if anything is
+still on.
 """
 
 import base64
@@ -36,9 +38,10 @@ class ClaudeCode:
     provider = "Claude Code"
     max_images = 20
 
-    def __init__(self, name=None, program=None):
+    def __init__(self, name=None, program=None, api_key=None):
         self.name = name or os.environ.get("INSIGHTS_CLAUDE_MODEL", "claude-opus-5-6")
         self.program = program or find_program()
+        self.api_key = api_key
 
     def command(self):
         return [
@@ -71,7 +74,10 @@ class ClaudeCode:
         if result is None:
             raise ModelError("model_failed", "Claude Code")
         if result.get("is_error"):
-            raise _problem(result)
+            problem = _problem(result)
+            if self.api_key and problem.code == "model_sign_in":
+                raise ModelError("model_failed", "401")      # visitors cannot fix the site's key
+            raise problem
         if result.get("stop_reason") == "refusal":
             raise ModelError("model_refused")
         try:
@@ -84,7 +90,7 @@ class ClaudeCode:
         with tempfile.TemporaryDirectory() as empty:
             try:
                 process = subprocess.Popen(
-                    self.command(), cwd=empty, env=_environment(), text=True, encoding="utf-8",
+                    self.command(), cwd=empty, env=_environment(self.api_key), text=True, encoding="utf-8",
                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 )
             except OSError as error:
@@ -104,7 +110,7 @@ class ClaudeCode:
                     except ValueError:
                         continue
                     if event.get("type") == "system" and event.get("subtype") == "init":
-                        _require_locked_down(event)
+                        _require_locked_down(event, self.api_key)
                     elif event.get("type") == "assistant":
                         model = event["message"].get("model") or model
                     elif event.get("type") == "result":
@@ -119,18 +125,19 @@ class ClaudeCode:
         return result, model
 
 
-def _environment():
-    """Drop anything that would switch to an API key or another provider."""
-    return {
+def _environment(api_key=None):
+    """Drop anything that would switch to another API key or provider."""
+    kept = {
         k: v for k, v in os.environ.items()
         if not k.startswith(("ANTHROPIC_", "CLAUDE_CODE_")) and k != "CLAUDECODE"
     }
+    return kept | ({"ANTHROPIC_API_KEY": api_key} if api_key else {})
 
 
-def _require_locked_down(start):
+def _require_locked_down(start, api_key=None):
     if set(start.get("tools", ["?"])) - {REPORT_TOOL} or start.get("mcp_servers"):
         raise ModelError("model_unsafe")
-    if start.get("apiKeySource") != "none":
+    if start.get("apiKeySource") != ("ANTHROPIC_API_KEY" if api_key else "none"):
         raise ModelError("model_billed")
 
 

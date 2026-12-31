@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import logging
+import os
 import secrets
 import socket
 import sys
@@ -31,10 +32,10 @@ from insights.login import installed, read_logins
 from insights.models.claude_code import ClaudeCode
 from insights.platforms import HOSTS, PLATFORMS
 from insights.render import coverage_rows, section_order, to_json, to_markdown
-from insights.settings import MissingSettings, load
+from insights.settings import MissingSettings, load, public_host
 from insights.sources.upload import SUFFIXES
 from insights.store import Store
-from insights.text import LANGUAGES, TEXT, problem
+from insights.text import LANGUAGES, TEXT, describe_as_hosted, problem
 from insights.window import LoginWindow
 from insights.workflow import ask, prepare, prepare_upload
 
@@ -43,6 +44,7 @@ PORT = 8600
 COOKIE = "insights_session"
 MAX_UPLOAD = 500 * 1024 * 1024
 IDLE_SECONDS = 10 * 60            # an open page checks in every 30 seconds
+MAX_JOBS = 3                      # posts and questions worked on at once; others wait
 SECURITY = {
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
@@ -91,7 +93,8 @@ class Session:
         self.shared_by = None
 
 
-def create_app(clerk, history, store=None, model=None, idle_seconds=IDLE_SECONDS, window=None):
+def create_app(clerk, history, store=None, model=None, idle_seconds=IDLE_SECONDS, window=None, host=None):
+    """host is the public name of a hosted site, reached over HTTPS. Without it, only this computer can connect."""
     security = {**SECURITY, "Content-Security-Policy": content_policy(clerk.domain)}
     window = window or LoginWindow()
     window_error = window_task = None
@@ -100,6 +103,7 @@ def create_app(clerk, history, store=None, model=None, idle_seconds=IDLE_SECONDS
     store = store or Store()
     model = model or ClaudeCode()
     sessions: dict[str, Session] = {}
+    jobs = asyncio.Semaphore(MAX_JOBS)
     uploads = tempfile.TemporaryDirectory(prefix="insights-upload-")
 
     # Sessions
@@ -163,7 +167,7 @@ def create_app(clerk, history, store=None, model=None, idle_seconds=IDLE_SECONDS
 
     # Work
 
-    def start(session, work):
+    def start(session, work, heavy=False):
         """Run one piece of work in a thread. The page polls session.step."""
         session.error, session.step = None, "resolving"
 
@@ -173,7 +177,8 @@ def create_app(clerk, history, store=None, model=None, idle_seconds=IDLE_SECONDS
 
         async def run():
             try:
-                await asyncio.to_thread(work, progress)
+                async with jobs if heavy else contextlib.nullcontext():
+                    await asyncio.to_thread(work, progress)
             except InsightsError as error:
                 session.error = error
             except Exception:
@@ -261,14 +266,14 @@ def create_app(clerk, history, store=None, model=None, idle_seconds=IDLE_SECONDS
         key = secrets.token_urlsafe(32)
         sessions[key] = Session(request.state.user)
         response = JSONResponse(describe(sessions[key]))
-        response.set_cookie(COOKIE, key, httponly=True, samesite="strict")
+        response.set_cookie(COOKIE, key, httponly=True, samesite="strict", secure=bool(host))
         return response
 
     async def sign_out(request):
         from_page(request)
         leave(request)
         response = Response(status_code=204)
-        response.delete_cookie(COOKIE, httponly=True, samesite="strict")
+        response.delete_cookie(COOKIE, httponly=True, samesite="strict", secure=bool(host))
         return response
 
     async def about(request):
@@ -346,7 +351,7 @@ def create_app(clerk, history, store=None, model=None, idle_seconds=IDLE_SECONDS
                 session.drop_upload()
             answer(session, progress)
 
-        start(session, work)
+        start(session, work, heavy=True)
         return JSONResponse(describe(session), 202)
 
     async def question(request):
@@ -355,7 +360,7 @@ def create_app(clerk, history, store=None, model=None, idle_seconds=IDLE_SECONDS
         if not session.record:
             raise HTTPException(404)
         session.question, session.language = words(data, "question", 2000), data["language"]
-        start(session, lambda progress: answer(session, progress))
+        start(session, lambda progress: answer(session, progress), heavy=True)
         session.step = "answering"
         return JSONResponse(describe(session), 202)
 
@@ -365,7 +370,7 @@ def create_app(clerk, history, store=None, model=None, idle_seconds=IDLE_SECONDS
         if not saved:
             raise HTTPException(404)
         session.record = saved
-        start(session, lambda progress: answer(session, progress))
+        start(session, lambda progress: answer(session, progress), heavy=True)
         return JSONResponse(describe(session), 202)
 
     async def delete(request):
@@ -592,7 +597,7 @@ def create_app(clerk, history, store=None, model=None, idle_seconds=IDLE_SECONDS
 
     app = Starlette(
         lifespan=lifespan,
-        middleware=[Middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])],
+        middleware=[Middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", *([host] if host else [])])],
         routes=[
             Route("/", index),
             Route("/api/about", about),
@@ -648,7 +653,9 @@ def main():
                      "or press Ctrl+C in the terminal where it is running, then start it again.")
     try:
         keys = load()
-        clerk = Clerk(keys["CLERK_PUBLISHABLE_KEY"], [url, f"http://127.0.0.1:{PORT}"])
+        public = keys["INSIGHTS_PUBLIC_URL"]
+        host = public_host(public) if public else None
+        clerk = Clerk(keys["CLERK_PUBLISHABLE_KEY"], [public] if public else [url, f"http://127.0.0.1:{PORT}"])
         database = D1(keys["R2_ACCOUNT_ID"], keys["D1_DATABASE_ID"], keys["D1_API_TOKEN"])
         history = History(keys["R2_ACCOUNT_ID"], keys["R2_ACCESS_KEY_ID"], keys["R2_SECRET_ACCESS_KEY"], keys["R2_BUCKET"], database)
         history.prepare()
@@ -659,8 +666,11 @@ def main():
     except InsightsError as error:
         sys.exit(f"Cloudflare did not accept the connection: {error.__cause__}\n"
                  "Check the R2 and D1 values in .env, and your internet connection.")
-    print(f"Social Media Insights: {url}  (Ctrl+C to stop)")
-    config = uvicorn.Config(create_app(clerk, history), host="127.0.0.1", port=PORT, log_level="warning")
+    if public:
+        describe_as_hosted()
+    print(f"Social Media Insights: {public or url}  (Ctrl+C to stop)")
+    app = create_app(clerk, history, model=ClaudeCode(api_key=keys["INSIGHTS_ANTHROPIC_API_KEY"]), host=host)
+    config = uvicorn.Config(app, host=os.environ.get("INSIGHTS_BIND", "127.0.0.1"), port=PORT, log_level="warning")
     server = uvicorn.Server(config)
 
     async def run():
@@ -669,9 +679,10 @@ def main():
                 await asyncio.sleep(0.1)
             webbrowser.open(url)
 
-        opening = asyncio.create_task(open_page())
+        opening = None if public else asyncio.create_task(open_page())
         await server.serve()
-        opening.cancel()
+        if opening:
+            opening.cancel()
 
     with contextlib.suppress(KeyboardInterrupt):
         asyncio.run(run())

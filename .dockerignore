@@ -1,0 +1,8 @@
+# Never copy keys, saved posts or local tools into the image.
+*
+!insights
+!web
+!server.py
+!requirements.txt
+**/__pycache__
+**/.DS_Store

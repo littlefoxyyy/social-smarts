@@ -126,6 +126,26 @@ On this computer, media and evidence are in `data/`, readable only by your macOS
 | `INSIGHTS_CLAUDE_MODEL` | `claude-opus-5-6` | Claude model |
 | `INSIGHTS_WHISPER_MODEL` | `small` | `medium` is more accurate and slower |
 | `INSIGHTS_DATA_DIR` | `data/` | Where material is kept |
+| `INSIGHTS_PUBLIC_URL` | none | The https address of a hosted site |
+| `INSIGHTS_ANTHROPIC_API_KEY` | none | Pays for reports on a hosted site instead of a Claude plan |
+| `INSIGHTS_BIND` | `127.0.0.1` | The address the server listens on |
+
+## Host it for other people
+
+`Dockerfile` and `compose.yaml` run the app on a Linux server behind a reverse proxy that handles HTTPS, such as Caddy. The container opens no port on the server.
+
+On a hosted site, text recognition uses RapidOCR instead of Apple's Vision, signing in to platforms through Firefox is off, so only public posts and uploads work, and at most three posts or questions are worked on at once. Material is kept on the server for the times given above.
+
+1. Copy the project to the server, without `data/`. Put `.env` beside `compose.yaml` and run `chown 10001 .env && chmod 600 .env`, so only the app's user can read it.
+2. Add `INSIGHTS_ANTHROPIC_API_KEY=` with an Anthropic API key to that `.env`. Give the key a spending limit: every visitor's report is billed to it.
+3. In Clerk, choose who may sign up. By default anyone can.
+4. Start it, with the name of the proxy's Docker network:
+
+```bash
+INSIGHTS_PUBLIC_URL=https://insights.example.com PROXY_NETWORK=pg-net docker compose up -d --build
+```
+
+5. Point the proxy at `social-smarts:8600`.
 
 ## Test
 

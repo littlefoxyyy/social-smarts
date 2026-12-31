@@ -366,3 +366,55 @@ def test_video_and_frames_come_back_from_history(start, tmp_path):
     frame = next(e["id"] for e in state["post"]["evidence"] if e["kind"] == "frame")
     assert client.get("/media/video").content == clip.read_bytes()
     assert client.get(f"/media/{frame}").headers["content-type"] == "image/jpeg"
+
+
+def test_hosted_site_answers_to_its_own_name_with_a_secure_cookie(store, history):
+    app = create_app(FakeClerk(), history, store, FakeModel(report()), host="insights.example.com")
+    with TestClient(app, base_url="https://insights.example.com") as client:
+        client.headers["Authorization"] = "Bearer user_ana"
+        cookie = client.post("/api/sign-in", headers=SAFE).headers["set-cookie"].lower()
+        assert "secure" in cookie and "httponly" in cookie
+        assert analyze(client, text="Halo")["results"]
+        assert client.get("/", headers={"Host": "other.example"}).status_code == 400
+
+
+def test_only_a_few_jobs_run_at_once(store, history):
+    from server import MAX_JOBS
+
+    running, most, gate, lock = 0, 0, threading.Event(), threading.Lock()
+
+    def slow(request):
+        nonlocal running, most
+        with lock:
+            running += 1
+            most = max(most, running)
+        gate.wait(5)
+        with lock:
+            running -= 1
+        return report()
+
+    with TestClient(create_app(FakeClerk(), history, store, FakeModel(slow)), base_url="http://localhost") as client:
+        people = []
+        for number in range(MAX_JOBS + 2):
+            client.cookies.clear()
+            sign_in(client, f"user_{number}")
+            people.append((f"Bearer user_{number}", client.cookies["insights_session"]))
+            assert client.post("/api/analyze", json={"language": "id", "text": "Halo"}, headers=SAFE).status_code == 202
+        time.sleep(0.5)
+        assert running == MAX_JOBS
+        gate.set()
+        for token, cookie in people:
+            client.cookies.clear()
+            client.cookies.set("insights_session", cookie)
+            client.headers["Authorization"] = token
+            assert wait(client)["results"]
+    assert most == MAX_JOBS
+
+
+def test_hosted_wording_never_says_the_visitors_computer(monkeypatch):
+    from insights import text
+
+    monkeypatch.setattr(text, "TEXT", dict(text.TEXT))
+    text.describe_as_hosted()
+    assert not [k for k, pair in text.TEXT.items() if "komputer ini" in pair[0] or "this computer" in pair[1]]
+    assert "server" in text.t("local_ocr", "id")

@@ -365,6 +365,12 @@ TEXT = {
 }
 
 
+def describe_as_hosted():
+    """On a hosted site, work happens on the site's server and not on the visitor's computer."""
+    for key, (indonesian, english) in TEXT.items():
+        TEXT[key] = (indonesian.replace("komputer ini", "server situs ini"), english.replace("this computer", "this site's server"))
+
+
 def one_line(value):
     """A short name typed by a user, without line breaks or invisible characters."""
     return " ".join("".join(c if c.isprintable() else " " for c in value).split())

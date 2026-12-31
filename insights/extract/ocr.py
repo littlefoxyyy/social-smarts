@@ -1,7 +1,12 @@
 """Step 3: read on-screen text and join repeats into time ranges."""
 
 import re
+import sys
 from difflib import SequenceMatcher
+from functools import lru_cache
+from threading import Lock
+
+_one_at_a_time = Lock()
 
 
 def same_text(a, b):
@@ -30,7 +35,30 @@ def merge_ocr(frames):
 
 
 def read_text(path):
-    """Read one image on this Mac. Returns [(line, confidence)], top to bottom."""
+    """Read one image on this computer. Returns [(line, confidence)], top to bottom."""
+    return _read_with_vision(path) if sys.platform == "darwin" else _read_with_rapidocr(path)
+
+
+@lru_cache(maxsize=1)
+def _rapidocr():
+    from rapidocr import RapidOCR
+
+    return RapidOCR(params={"Global.log_level": "error"})
+
+
+def _read_with_rapidocr(path):
+    with _one_at_a_time:
+        found = _rapidocr()(str(path.resolve()))
+    if found.txts is None:
+        return []
+    lines = sorted(
+        (min(y for _, y in box), text.strip(), float(score))
+        for box, text, score in zip(found.boxes.tolist(), found.txts, found.scores)
+    )
+    return [(text, score) for _, text, score in lines if text]
+
+
+def _read_with_vision(path):
     import objc
     import Vision
     from Foundation import NSURL

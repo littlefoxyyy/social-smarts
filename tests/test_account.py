@@ -91,3 +91,12 @@ def test_setup_asks_only_for_missing_or_malformed_keys(tmp_path, monkeypatch, ca
     assert file.read_text().startswith("# note\n") and file.stat().st_mode & 0o777 == 0o600
     shown = capsys.readouterr().out
     assert "That was 62 characters" in shown and "secret-token" not in shown and "d" * 32 not in shown
+
+
+def test_public_address_must_be_a_plain_https_site():
+    from insights.settings import public_host
+
+    assert public_host("https://insights.example.com") == "insights.example.com"
+    for wrong in ("http://insights.example.com", "https://insights.example.com/", "https://a.example:8443", "insights.example.com"):
+        with pytest.raises(ValueError):
+            public_host(wrong)
