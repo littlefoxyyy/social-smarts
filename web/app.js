@@ -895,7 +895,7 @@ let formShown = false;
 
 function renderGate() {
   actions.replaceChildren(languages());
-  main.replaceChildren(h("div", { class: "start" },
+  main.replaceChildren(h("div", { class: "start gate" },
     h("h1", {}, t("headline")),
     h("p", { class: "lead" }, t("sign_in_lead")),
     gateProblem ? h("div", { class: "alert", role: "alert" }, t(gateProblem)) : [h("p", { class: "muted loading", role: "status" }, t("loading")), !account && signInForm]));

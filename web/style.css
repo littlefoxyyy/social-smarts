@@ -66,6 +66,9 @@ button:disabled { cursor: default; opacity: .55; }
 .start { max-width: 640px; margin: 0 auto; padding: clamp(24px, 9vh, 96px) 24px 64px; }
 .start > h1 { font-size: clamp(1.75rem, 5vw, 2.5rem); letter-spacing: -.022em; font-weight: 680; }
 .start .lead { margin: 12px 0 28px; color: var(--muted); font-size: 1.0625rem; max-width: 34em; }
+.gate { text-align: center; }
+.gate .lead { margin-inline: auto; text-wrap: balance; }
+.gate > div { margin-inline: auto; text-align: start; }   /* Clerk's form is narrower than the page */
 .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); }
 .composer { display: grid; gap: 18px; padding: 20px; }
 .field { display: grid; gap: 6px; }
