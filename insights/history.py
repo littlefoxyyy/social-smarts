@@ -24,6 +24,8 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from .errors import InsightsError
 from .friends import READABLE, TABLES
+from .groups import READABLE as READABLE_IN_GROUP
+from .groups import TABLES as GROUP_TABLES
 from .labels import TABLES as LABEL_TABLES
 from .models.base import Report
 from .record import Record
@@ -62,7 +64,7 @@ class History:
         """Check that both services answer, and create the tables the first time."""
         with _problems("history_unavailable"):
             self.client.list_objects_v2(Bucket=self.bucket, MaxKeys=1)
-            for statement in (TABLE, *TABLES, *LABEL_TABLES):
+            for statement in (TABLE, *TABLES, *LABEL_TABLES, *GROUP_TABLES):
                 self.database.query(statement)
 
     @staticmethod
@@ -94,6 +96,7 @@ class History:
             items, more = _page(self.database.query(
                 "SELECT id, platform, author, question, preview, answers, "
                 "(SELECT COUNT(*) FROM shares WHERE owner_id = user_id AND entry_id = id) AS shares, "
+                "(SELECT COUNT(*) FROM group_posts g WHERE g.owner_id = analyses.user_id AND g.entry_id = analyses.id) AS groups, "
                 "(SELECT json_group_array(label) FROM entry_labels l WHERE l.user_id = analyses.user_id AND l.entry_id = id) AS labels "
                 "FROM analyses WHERE user_id = ? AND id > ? AND (? = '' OR EXISTS ("
                 "SELECT 1 FROM entry_labels l WHERE l.user_id = analyses.user_id AND l.label = ? AND l.entry_id = id)) "
@@ -106,6 +109,15 @@ class History:
             return _page(self.database.query(
                 "SELECT a.id, a.platform, a.author, a.question, a.preview, a.answers, p.name AS shared_by "
                 f"{READABLE} AND s.entry_id > ? ORDER BY s.entry_id LIMIT ?", user, after or "", PAGE + 1))
+
+    def in_group(self, user, after=None, group=""):
+        """Like shared, but the entries in one of the user's groups. IDs and times are those of sharing."""
+        with _problems("history_unavailable"):
+            items, more = _page(self.database.query(
+                "SELECT s.id, a.platform, a.author, a.question, a.preview, a.answers, p.name AS shared_by, "
+                "s.owner_id = reader.user_id AS mine "
+                f"{READABLE_IN_GROUP} AND s.id > ? ORDER BY s.id LIMIT ?", user, group, after or "", PAGE + 1))
+            return [{**item, "mine": bool(item["mine"])} for item in items], more
 
     def open(self, user, entry_id, owner, store):
         """Copy an entry back to this computer. Returns its record, results and link."""
@@ -128,6 +140,7 @@ class History:
         with _problems("history_not_deleted"):
             self.database.query("DELETE FROM analyses WHERE user_id = ? AND id = ?", user, entry_id)
             self.database.query("DELETE FROM shares WHERE owner_id = ? AND entry_id = ?", user, entry_id)
+            self.database.query("DELETE FROM group_posts WHERE owner_id = ? AND entry_id = ?", user, entry_id)
             self.database.query("DELETE FROM entry_labels WHERE user_id = ? AND entry_id = ?", user, entry_id)
             pages = self.client.get_paginator("list_objects_v2").paginate(
                 Bucket=self.bucket, Prefix=_post(user, entry_id))

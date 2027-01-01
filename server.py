@@ -26,6 +26,7 @@ from insights.account import Clerk
 from insights.database import D1
 from insights.errors import InsightsError
 from insights.friends import Friends
+from insights.groups import GROUP_ID, Groups
 from insights.history import ID, History
 from insights.labels import Labels
 from insights.login import installed, read_logins
@@ -75,7 +76,7 @@ class Session:
     record: object = None
     link: str | None = None
     entry: str | None = None      # its ID in the user's history, once saving has started
-    shared_by: str | None = None  # the friend whose entry is open, until the user has an own copy
+    shared_by: str | None = None  # the friend or group member whose entry is open, until the user has an own copy
     logins: dict = field(default_factory=dict, repr=False)   # platform -> (browser, cookies), memory only
     results: list = field(default_factory=list)
     question: str = ""            # the latest question, kept for "try again"
@@ -101,6 +102,7 @@ def create_app(clerk, history, store=None, accounts=None, idle_seconds=IDLE_SECO
     window_error = window_task = None
     window_cancelled = False
     friends, labels = Friends(history.database), Labels(history.database)
+    groups = Groups(history.database, friends)
     store = store or Store()
     accounts = accounts or Antigravity()          # every user's own Gemini login
     sessions: dict[str, Session] = {}
@@ -201,7 +203,7 @@ def create_app(clerk, history, store=None, accounts=None, idle_seconds=IDLE_SECO
 
     def save(session, progress):
         progress("saving")
-        # A friend's entry has no ID here, so a new question makes the user's own copy.
+        # Someone else's entry has no ID here, so a new question makes the user's own copy.
         session.entry, session.shared_by = session.entry or history.new_id(), None
         history.save(session.user, session.entry, session.record, store.folder(session.record),
                      session.results, session.link)
@@ -428,7 +430,7 @@ def create_app(clerk, history, store=None, accounts=None, idle_seconds=IDLE_SECO
     def pages(read, *filters):
         async def page(request):
             session, after = current(request), request.query_params.get("after")
-            chosen = [request.query_params.get(name, "") for name in filters]
+            chosen = [request.path_params.get(name, request.query_params.get(name, "")) for name in filters]
             try:
                 items, more = await asyncio.to_thread(read, session.user, after and entry_id(after), *chosen)
             except InsightsError as error:
@@ -527,6 +529,108 @@ def create_app(clerk, history, store=None, accounts=None, idle_seconds=IDLE_SECO
             sharer, name = friends.sharer(session.user, chosen)
             session.record, session.results, session.link = history.open(sharer, chosen, session.owner, store)
             session.shared_by = name
+
+        start(session, work)
+        session.step = "opening"
+        return JSONResponse(describe(session), 202)
+
+    # Groups. Members are named by an ID of that group; see insights/groups.py.
+
+    def group_id(request):
+        value = request.path_params["group"]
+        if not GROUP_ID.fullmatch(value):
+            raise HTTPException(404)
+        return value
+
+    def is_private(data):
+        value = data.get("private", False)          # public unless the author chooses otherwise
+        if not isinstance(value, bool):
+            raise HTTPException(400)
+        return value
+
+    def then_groups(work):
+        def run(user, *values):
+            work(user, *values)
+            return groups.overview(user)
+
+        return run
+
+    def then_group(work):
+        def run(user, group, *values):
+            work(user, group, *values)
+            return groups.show(user, group)
+
+        return run
+
+    async def show_groups(request):
+        return await result(groups.overview, current(request).user)
+
+    async def find_groups(request):
+        return await result(groups.find, current(request).user, words(request.query_params, "words", 200))
+
+    async def create_group(request):
+        data = await body(request)
+        user, private = current(request, changes=True).user, is_private(data)
+        return await result(lambda name: groups.show(user, groups.create(user, name, private)), words(data, "name", 200))
+
+    async def show_group(request):
+        return await result(groups.show, current(request).user, group_id(request))
+
+    async def change_group(request):
+        data = await body(request)
+        return await result(then_group(groups.change), current(request, changes=True).user, group_id(request),
+                            words(data, "name", 200), is_private(data))
+
+    async def delete_group(request):
+        return await result(then_groups(groups.delete), current(request, changes=True).user, group_id(request))
+
+    async def join_group(request):
+        return await result(then_group(groups.join), current(request, changes=True).user, group_id(request))
+
+    async def leave_group(request):
+        return await result(then_groups(groups.leave), current(request, changes=True).user, group_id(request))
+
+    async def invite_member(request):
+        data = await body(request)
+        return await result(then_group(groups.invite), current(request, changes=True).user, group_id(request),
+                            words(data, "code", 100))
+
+    async def remove_member(request):
+        return await result(then_group(groups.remove), current(request, changes=True).user, group_id(request),
+                            request.path_params["member"])
+
+    async def show_entry_groups(request):
+        return await result(groups.shared_in, current(request).user, entry_id(request.path_params["id"]))
+
+    async def change_entry_group(request):
+        user, entry = current(request, changes=True).user, entry_id(request.path_params["id"])
+        group = group_id(request)
+
+        def work():
+            if request.method == "PUT":
+                groups.share(user, entry, group, history.new_id())
+            else:
+                groups.unshare(user, entry, group)
+            return groups.shared_in(user, entry)
+
+        return await result(work)
+
+    async def remove_post(request):
+        return await result(then_group(groups.remove_post), current(request, changes=True).user, group_id(request),
+                            entry_id(request.path_params["id"]))
+
+    async def open_post(request):
+        session, group = current(request, changes=True), group_id(request)
+        chosen = entry_id(request.path_params["id"])
+        session.clear()
+
+        def work(progress):
+            sharer, entry, name = groups.sharer(session.user, group, chosen)
+            session.record, session.results, session.link = history.open(sharer, entry, session.owner, store)
+            if sharer == session.user:
+                session.entry = entry
+            else:
+                session.shared_by = name
 
         start(session, work)
         session.step = "opening"
@@ -646,6 +750,21 @@ def create_app(clerk, history, store=None, accounts=None, idle_seconds=IDLE_SECO
             Route("/api/friends", signed_in(add_friend), methods=["POST"]),
             Route("/api/friends/name", signed_in(set_name), methods=["PUT"]),
             Route("/api/friends/{code}", signed_in(remove_friend), methods=["DELETE"]),
+            Route("/api/groups", signed_in(show_groups)),
+            Route("/api/groups", signed_in(create_group), methods=["POST"]),
+            Route("/api/groups/find", signed_in(find_groups)),
+            Route("/api/groups/{group}", signed_in(show_group)),
+            Route("/api/groups/{group}", signed_in(change_group), methods=["PUT"]),
+            Route("/api/groups/{group}", signed_in(delete_group), methods=["DELETE"]),
+            Route("/api/groups/{group}/members", signed_in(join_group), methods=["POST"]),
+            Route("/api/groups/{group}/members", signed_in(leave_group), methods=["DELETE"]),
+            Route("/api/groups/{group}/members/{member}", signed_in(remove_member), methods=["DELETE"]),
+            Route("/api/groups/{group}/invitations", signed_in(invite_member), methods=["POST"]),
+            Route("/api/groups/{group}/posts", signed_in(pages(history.in_group, "group"))),
+            Route("/api/groups/{group}/posts/{id}", signed_in(remove_post), methods=["DELETE"]),
+            Route("/api/groups/{group}/posts/{id}/open", signed_in(open_post), methods=["POST"]),
+            Route("/api/history/{id}/groups", signed_in(show_entry_groups)),
+            Route("/api/history/{id}/groups/{group}", signed_in(change_entry_group), methods=["PUT", "DELETE"]),
             Route("/api/history/{id}/open", signed_in(open_past), methods=["POST"]),
             Route("/api/history/{id}", signed_in(delete_past), methods=["DELETE"]),
             Route("/api/gemini", signed_in(gemini("refresh"))),

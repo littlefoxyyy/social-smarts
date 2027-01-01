@@ -88,14 +88,14 @@ class Friends:
         """Send a request, or accept the one this person already sent."""
         if not self._query("SELECT 1 FROM profiles WHERE user_id = ?", user):
             raise InsightsError("friend_name_invalid")
-        other = self._person(code)
+        other = self.person(code)
         if other == user:
             raise InsightsError("friend_self")
         self._query("INSERT INTO friend_links (user_id, friend_id) VALUES (?, ?) ON CONFLICT DO NOTHING", user, other)
 
     def remove(self, user, code):
         """End a friendship, decline a request or withdraw one. Shares in both directions end too."""
-        other = self._person(code)
+        other = self.person(code)
         both = (user, other, other, user)
         self._query("DELETE FROM shares WHERE (owner_id = ? AND friend_id = ?) OR (owner_id = ? AND friend_id = ?)", *both)
         self._query("DELETE FROM friend_links WHERE (user_id = ? AND friend_id = ?) OR (user_id = ? AND friend_id = ?)", *both)
@@ -103,7 +103,7 @@ class Friends:
     # Sharing
 
     def share(self, user, entry_id, code):
-        other = self._person(code)
+        other = self.person(code)
         links = self._query("SELECT 1 FROM friend_links WHERE (user_id = ? AND friend_id = ?) OR (user_id = ? AND friend_id = ?)",
                             user, other, other, user)
         if len(links) != 2:
@@ -115,7 +115,7 @@ class Friends:
 
     def unshare(self, user, entry_id, code):
         self._query("DELETE FROM shares WHERE owner_id = ? AND entry_id = ? AND friend_id = ?",
-                    user, entry_id, self._person(code))
+                    user, entry_id, self.person(code))
 
     def shared_with(self, user, entry_id):
         """The codes of the friends who can open this entry."""
@@ -130,7 +130,7 @@ class Friends:
             raise InsightsError("share_ended")
         return rows[0]["owner_id"], rows[0]["name"]
 
-    def _person(self, code):
+    def person(self, code):
         code = re.sub(r"[\s-]", "", code).upper()
         rows = self._query("SELECT user_id FROM profiles WHERE code = ?", code)
         if not rows:

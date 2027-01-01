@@ -13,7 +13,7 @@ let language = localStorage.getItem("language") === "en" ? "en" : "id";
 let chosen = null;            // the evidence ID shown in the panel
 let cameFrom = null;          // the reference to return to on small screens
 let polling = null;
-let view = "main";            // or "accounts", "history" or "friends"
+let view = "main";            // or "accounts", "history", "friends" or "groups"
 let account = null;           // the signed-in user's ID
 let gateProblem = null;       // why signing in is not possible right now
 let past = null;              // the history page: { shared, label, items, next, loading, problem }
@@ -21,6 +21,11 @@ let labels = [];              // every label in the user's history: { name, entr
 let friends = null;           // { me, friends, requests, sent }, once loaded
 let friendsProblem = null;
 const friendDraft = { name: null, code: "" };
+let groups = null;            // { named, mine, invitations }, once loaded
+let found = null;             // public groups to join: { items, more }
+let groupPage = null;         // the open group: { id, group, items, next, loading, notice }
+let groupsProblem = null;
+const groupDraft = { name: "", private: false, words: "", code: "", rename: null };
 let connecting = null;        // the platform being connected, or "all"
 let accountsProblem = null;
 let afterLogin = null;        // the platform whose post should be tried again after signing in
@@ -189,7 +194,7 @@ function render() {
   const selection = [document.activeElement?.selectionStart, document.activeElement?.selectionEnd];
   renderActions();
   const showReport = session.post && session.step !== "uploading";
-  if (view === "accounts") renderAccounts(); else if (view === "history") renderHistory(); else if (view === "friends") renderFriends(); else if (showReport) renderReport(typed); else renderStart();
+  if (view === "accounts") renderAccounts(); else if (view === "history") renderHistory(); else if (view === "friends") renderFriends(); else if (view === "groups") renderGroups(); else if (showReport) renderReport(typed); else renderStart();
   const again = focused && document.getElementById(focused);
   if (again) {
     again.focus({ preventScroll: true });
@@ -204,6 +209,8 @@ function renderActions() {
     h("button", { class: "button", type: "button", id: "history", disabled: busy, "aria-pressed": String(view === "history"), onclick: () => openHistory(view !== "history") }, t("history")),
     h("button", { class: "button", type: "button", id: "friends", disabled: busy, "aria-pressed": String(view === "friends"), onclick: () => openFriends(view !== "friends") },
       t("friends"), friends?.requests.length > 0 && h("span", { class: "count", title: t("friend_requests") }, String(friends.requests.length))),
+    h("button", { class: "button", type: "button", id: "groups", disabled: busy, "aria-pressed": String(view === "groups"), onclick: () => openGroups(view !== "groups") },
+      t("groups"), groups?.invitations.length > 0 && h("span", { class: "count", title: t("groups_invitations") }, String(groups.invitations.length))),
     h("button", { class: "button", type: "button", id: "accounts", disabled: busy, "aria-pressed": String(view === "accounts"), onclick: () => openAccounts(view !== "accounts") },
       t("accounts"), Object.keys(session.logins).length > 0 && h("span", { class: "count" }, String(Object.keys(session.logins).length))),
     view === "main" && session.post && !session.shared_by && h("button", { class: "button", type: "button", id: "delete", disabled: busy, onclick: () => confirmDelete(remove) }, t("delete")),
@@ -570,12 +577,14 @@ async function morePast() {
   render();
 }
 
-function openPast(id, shared) {
+const openPast = (id, shared) => openEntry(`/api/${shared ? "shared" : "history"}/${id}/open`);
+
+function openEntry(path) {
   view = "main";
   chosen = null;
   session = { ...session, post: null, results: [], error: null, step: "opening" };
   render();
-  act(() => call(`/api/${shared ? "shared" : "history"}/${id}/open`, { method: "POST" }));
+  act(() => call(path, { method: "POST" }));
 }
 
 async function deletePast(id) {
@@ -613,7 +622,7 @@ function pastRow(item, shared) {
   const details = [shared && t("shared_by", { name: item.shared_by }), about.platforms[item.platform] ?? t(shared ? "shared_upload" : "uploaded"), item.author,
     new Date(item.created_at).toLocaleString(language, { dateStyle: "medium", timeStyle: "short" }),
     item.answers > 1 && t("history_answers", { n: item.answers }),
-    item.shares > 0 && t("shared_to", { n: item.shares })].filter(Boolean).join(" · ");
+    item.shares > 0 && t("shared_to", { n: item.shares }), item.groups > 0 && t("shared_in_groups", { n: item.groups })].filter(Boolean).join(" · ");
   const title = item.question || item.preview || t("summary");
   return h("li", {},
     h("button", { class: "entry", type: "button", onclick: () => openPast(item.id, shared) },
@@ -674,7 +683,7 @@ function labelDialog(item, title) {
   dialog.showModal();
 }
 
-/** Choose which friends can open one history entry. Every choice is saved at once. */
+/** Choose which friends and groups can open one history entry. Every choice is saved at once. */
 async function shareDialog(item, title) {
   const content = h("div", { class: "share" }, h("p", { class: "muted", role: "status" }, t("loading")));
   const dialog = h("dialog", { "aria-labelledby": "share-title", onclose: () => { dialog.remove(); render(); } },
@@ -683,31 +692,42 @@ async function shareDialog(item, title) {
     content,
     h("div", { class: "actions" }, h("button", { class: "button", type: "button", onclick: () => dialog.close() }, t("close"))));
   let chosenFriends = null;
+  let chosenGroups = null;
   let saving = false;
+  const row = (id, name, details, on, run) => h("li", {}, h("div", {}, h("strong", {}, name), h("span", { class: "small muted" }, details)),
+    h("button", { class: on ? "button danger" : "button primary", type: "button", id: `share-${id}`, "aria-disabled": saving,
+      "aria-label": `${t(on ? "share_stop" : "share")}: ${name}`, onclick: run }, t(on ? "share_stop" : "share")));
   const draw = (problem) => {
     const focused = content.contains(document.activeElement) ? document.activeElement.id : null;
     const people = friends?.friends ?? [];
+    const mine = groups?.mine ?? [];
+    const ready = chosenFriends && chosenGroups;
     content.replaceChildren(...[
       problem && h("div", { class: "alert", role: "alert" }, problem),
-      chosenFriends && people.length > 0 && h("p", { class: "small" }, t("share_notice")),
-      chosenFriends && people.length > 0 && h("ul", { class: "platforms" }, people.map((person) => {
+      ready && people.length + mine.length > 0 && h("p", { class: "small" }, t("share_notice")),
+      ready && mine.length > 0 && h("section", {}, h("h3", {}, t("groups")), h("ul", { class: "platforms" }, mine.map((group) => {
+        const on = chosenGroups.includes(group.id);
+        return row(group.id, group.name, `${t(group.private ? "group_private" : "group_public")} · ${t("group_members_count", { n: group.members })}`, on, () => change("groups", group.id, on));
+      }))),
+      ready && people.length > 0 && h("section", {}, h("h3", {}, t("friends")), h("ul", { class: "platforms" }, people.map((person) => {
         const on = chosenFriends.includes(person.code);
-        return h("li", {}, h("div", {}, h("strong", {}, person.name), h("span", { class: "small muted" }, person.code)),
-          h("button", { class: on ? "button danger" : "button primary", type: "button", id: `share-${person.code}`, "aria-disabled": saving,
-            "aria-label": `${t(on ? "share_stop" : "share")}: ${person.name}`, onclick: () => change(person.code, on) }, t(on ? "share_stop" : "share")));
-      })),
-      chosenFriends && !people.length && h("p", {}, t("share_no_friends")),
-      chosenFriends && !people.length && h("div", {}, h("button", { class: "button primary", type: "button", onclick: () => { dialog.close(); openFriends(true); } }, t("friends"))),
+        return row(person.code, person.name, person.code, on, () => change("shares", person.code, on));
+      }))),
+      ready && !people.length && !mine.length && h("p", {}, t("share_no_friends")),
+      ready && !people.length && !mine.length && h("div", { class: "actions" },
+        h("button", { class: "button primary", type: "button", onclick: () => { dialog.close(); openFriends(true); } }, t("friends")),
+        h("button", { class: "button primary", type: "button", onclick: () => { dialog.close(); openGroups(true); } }, t("groups"))),
     ].filter(Boolean));
     if (focused) document.getElementById(focused)?.focus();
   };
-  const change = async (code, on) => {
+  const change = async (kind, id, on) => {
     if (saving) return;
     saving = true;
     let problem = null;
     try {
-      chosenFriends = await call(`/api/history/${item.id}/shares/${code}`, { method: on ? "DELETE" : "PUT" });
-      item.shares = chosenFriends.length;
+      const reply = await call(`/api/history/${item.id}/${kind}/${id}`, { method: on ? "DELETE" : "PUT" });
+      if (kind === "groups") chosenGroups = reply; else chosenFriends = reply;
+      item[kind] = reply.length;
     } catch (error) { problem = friendProblem(error)[language]; }
     saving = false;
     draw(problem);
@@ -715,7 +735,8 @@ async function shareDialog(item, title) {
   document.body.append(dialog);
   dialog.showModal();
   try {
-    [friends, chosenFriends] = await Promise.all([call("/api/friends"), call(`/api/history/${item.id}/shares`)]);
+    [friends, chosenFriends, groups, chosenGroups] = await Promise.all([
+      call("/api/friends"), call(`/api/history/${item.id}/shares`), call("/api/groups"), call(`/api/history/${item.id}/groups`)]);
     draw();
   } catch (error) { draw(friendProblem(error)[language]); }
 }
@@ -814,6 +835,242 @@ function renderFriends() {
     h("div", { class: "actions" },
       h("button", { class: "button", type: "button", id: "back", onclick: () => openFriends(false) }, t("back")),
       !friends && friendsProblem && h("button", { class: "button", type: "button", id: "again", onclick: () => changeFriends() }, t("retry")))));
+}
+
+// Groups
+
+/** Runs one request about groups. Returns the reply, or null after showing what went wrong. */
+async function callGroups(path = "", options) {
+  groupsProblem = null;
+  try { return await call(`/api/groups${path}`, options); }
+  catch (error) { groupsProblem = friendProblem(error); return null; }
+}
+
+async function openGroups(open) {
+  view = open ? "groups" : "main";
+  groupsProblem = groupPage = found = null;
+  Object.assign(groupDraft, { name: "", private: false, words: "" });
+  render();
+  scrollTo(0, 0);
+  if (!open) return;
+  const [list] = await Promise.all([callGroups(), findGroups(true)]);
+  groups = list ?? groups;
+  render();
+  if (view === "groups" && !groupPage && ["", "groups"].includes(document.activeElement.id)) main.querySelector("h1").focus({ preventScroll: true });
+}
+
+async function findGroups(quiet = false) {
+  const words = groupDraft.words;
+  const reply = await callGroups(`/find?${new URLSearchParams({ words })}`);
+  if (words !== groupDraft.words && !quiet) return;     // a newer search is on its way
+  found = reply ?? found;
+  if (!quiet) render();
+}
+
+/** Shows one group. `group` is given when the server has just sent it. */
+async function openGroup(id, group = null) {
+  view = "groups";
+  groupsProblem = null;
+  const page = groupPage = { id, group, items: [], next: null, loading: true, notice: null };
+  Object.assign(groupDraft, { code: "", rename: null });
+  render();
+  scrollTo(0, 0);
+  if (!group) {
+    const reply = await callGroups(`/${id}`);
+    if (groupPage !== page) return;
+    page.group = reply;
+  }
+  if (page.group) await morePosts();
+  page.loading = false;
+  if (groupPage !== page) return;
+  render();
+  if (view === "groups") main.querySelector("h1").focus({ preventScroll: true });
+}
+
+async function morePosts() {
+  const page = groupPage;
+  page.loading = true;
+  render();
+  try {
+    const reply = await call(`/api/groups/${page.id}/posts${page.next ? `?after=${page.next}` : ""}`);
+    page.items.push(...reply.items);
+    page.next = reply.next;
+  } catch (error) { groupsProblem = error.status === 502 ? both("groups_unavailable") : friendProblem(error); }
+  page.loading = false;
+  render();
+}
+
+/** Changes the open group; the server answers with the whole group. */
+async function changeGroup(path, options, notice = null) {
+  const page = groupPage;
+  page.notice = null;
+  const reply = await callGroups(`/${page.id}${path}`, options);
+  if (groupPage !== page) return false;
+  if (reply) [page.group, page.notice] = [reply, notice];
+  render();
+  if (reply && notice) announce.textContent = t(notice);
+  return Boolean(reply);
+}
+
+async function createGroup(event) {
+  event.preventDefault();
+  if (!groupDraft.name.trim()) return document.getElementById("group-name").focus();
+  const group = await callGroups("", { method: "POST", data: { language, name: groupDraft.name, private: groupDraft.private } });
+  if (group) openGroup(group.id, group); else render();
+}
+
+async function joinGroup(id) {
+  const group = await callGroups(`/${id}/members`, { method: "POST" });
+  if (!group) return render();
+  if (groups) groups.invitations = groups.invitations.filter((item) => item.id !== id);
+  openGroup(id, group);
+}
+
+/** Leaves, declines or deletes, then shows the list. */
+async function endGroup(path, id) {
+  const list = await callGroups(`/${id}${path}`, { method: "DELETE" });
+  if (!list) return render();
+  groups = list;
+  if (groupPage) openGroups(true); else render();
+}
+
+async function invite(code) {
+  if (await changeGroup("/invitations", { method: "POST", data: { language, code } }, "group_invite_sent")) { groupDraft.code = ""; render(); }
+}
+
+const saveGroup = (name, isPrivate) => changeGroup("", { method: "PUT", data: { language, name, private: isPrivate } }, "ready");
+
+async function removePost(post) {
+  if (await changeGroup(`/posts/${post.id}`, { method: "DELETE" })) {
+    groupPage.items = groupPage.items.filter((item) => item !== post);
+    render();
+  }
+}
+
+function openPost(post) {
+  const path = `/api/groups/${groupPage.id}/posts/${post.id}/open`;
+  openEntry(path);
+}
+
+function visibility(value, choose, prefix) {
+  return h("div", { class: "field" }, h("span", { class: "label", id: `${prefix}-label` }, t("group_visibility")),
+    h("div", { class: "segments", role: "group", "aria-labelledby": `${prefix}-label`, "aria-describedby": `${prefix}-hint`, style: { "justify-self": "start" } },
+      [false, true].map((option) => h("button", {
+        type: "button", id: `${prefix}-${option ? "private" : "public"}`, "aria-pressed": String(value === option), onclick: () => choose(option),
+      }, t(option ? "group_private" : "group_public")))),
+    h("p", { class: "small muted", id: `${prefix}-hint` }, t(value ? "group_private_hint" : "group_public_hint")));
+}
+
+function groupList(title, items, buttons, empty) {
+  return h("section", {}, title && h("h2", {}, t(title)),
+    items.length > 0 ? h("ul", { class: "card platforms" }, items.map((group) => h("li", {},
+      h("div", {}, h("strong", {}, group.name), h("span", { class: "small muted" }, [
+        t(group.private ? "group_private" : "group_public"), t("group_members_count", { n: group.members }),
+        group.invited_by ? t("group_invited_by", { name: group.invited_by }) : t("group_by", { name: group.author })].join(" · "))),
+      h("div", { class: "actions" }, buttons(group)))))
+      : empty && h("p", { class: "muted" }, t(empty)));
+}
+
+const groupButton = (name, label, kind, run) => h("button", { class: `button ${kind}`, type: "button", "aria-label": `${t(label)}: ${name}`, onclick: run }, t(label));
+
+const groupsAlert = () => groupsProblem && h("div", { class: "alert", role: "alert" }, groupsProblem[language]);
+
+function renderGroups() {
+  if (groupPage) return renderGroup();
+  main.replaceChildren(h("div", { class: "start accounts friends" }, [
+    h("h1", { tabindex: "-1" }, t("groups")),
+    h("p", { class: "lead" }, t("groups_lead")),
+    groupsAlert(),
+    !groups && !groupsProblem && h("p", { class: "muted waiting", role: "status" }, t("loading")),
+    groups && !groups.named && h("div", { class: "card composer" }, h("p", {}, t("groups_name_first")),
+      h("div", {}, h("button", { class: "button primary", type: "button", id: "groups-name", onclick: () => openFriends(true) }, t("friends")))),
+    groups?.invitations.length > 0 && groupList("groups_invitations", groups.invitations, (group) => [
+      groupButton(group.name, "group_join", "primary", () => joinGroup(group.id)),
+      groupButton(group.name, "friend_decline", "", () => endGroup("/members", group.id))]),
+    groups?.named && groupList("groups_mine", groups.mine, (group) => groupButton(group.name, "open", "", () => openGroup(group.id)), "groups_empty"),
+    groups?.named && h("section", {}, h("h2", {}, t("group_new")),
+      h("form", { class: "card composer", novalidate: true, onsubmit: createGroup },
+        h("div", { class: "field" }, h("label", { for: "group-name" }, t("group_name")),
+          h("input", { id: "group-name", value: groupDraft.name, maxlength: 60, autocomplete: "off", placeholder: t("group_example"), oninput: (e) => { groupDraft.name = e.target.value; } })),
+        visibility(groupDraft.private, (value) => { groupDraft.private = value; render(); }, "new"),
+        h("button", { class: "button primary", type: "submit", id: "group-create" }, t("group_create")))),
+    groups?.named && found && h("section", {}, h("h2", {}, t("groups_find")),
+      h("form", { class: "line search", role: "search", novalidate: true, onsubmit: (e) => { e.preventDefault(); findGroups(); } },
+        h("input", { id: "group-words", type: "search", value: groupDraft.words, maxlength: 60, autocomplete: "off", "aria-label": t("groups_find"), oninput: (e) => { groupDraft.words = e.target.value; } }),
+        h("button", { class: "button", type: "submit", id: "group-search" }, t("groups_search"))),
+      groupList(null, found.items, (group) => groupButton(group.name, "group_join", "primary", () => joinGroup(group.id)), "groups_found_none"),
+      found.more && h("p", { class: "small muted" }, t("groups_found_more"))),
+    h("div", { class: "actions" },
+      h("button", { class: "button", type: "button", id: "back", onclick: () => openGroups(false) }, t("back")),
+      !groups && groupsProblem && h("button", { class: "button", type: "button", id: "again", onclick: () => openGroups(true) }, t("retry"))),
+  ].filter(Boolean)));
+}
+
+function renderGroup() {
+  const { id, group, items, next, loading, notice } = groupPage;
+  const back = h("button", { class: "button", type: "button", id: "back", onclick: () => openGroups(true) }, t("groups_back"));
+  if (!group) {
+    return main.replaceChildren(h("div", { class: "start accounts" }, h("h1", { tabindex: "-1" }, t("groups")),
+      groupsAlert() || h("p", { class: "muted waiting", role: "status" }, t("loading")), h("div", { class: "actions" }, back)));
+  }
+  groupDraft.rename ??= group.name;
+  const setPrivate = (value) => {
+    if (value === group.private) return;
+    if (value) saveGroup(group.name, true);
+    else confirmDelete(() => saveGroup(group.name, false), t("group_publish_confirm"), t("group_publish"));
+  };
+  const personRow = (person, waiting) => h("li", {},
+    h("div", {}, h("strong", {}, person.name), (person.author || person.you) && h("span", { class: "small muted" },
+      [person.author && t("group_author"), person.you && t("group_you")].filter(Boolean).join(" · "))),
+    group.own && !person.author && h("div", { class: "actions" }, waiting
+      ? groupButton(person.name, "cancel", "", () => changeGroup(`/members/${person.id}`, { method: "DELETE" }))
+      : groupButton(person.name, "friend_remove", "danger", () => confirmDelete(
+        async () => { if (await changeGroup(`/members/${person.id}`, { method: "DELETE" })) openGroup(id, groupPage.group); },
+        [t("group_member_remove_confirm", { name: person.name }), !group.private && t("group_member_remove_public")].filter(Boolean).join(" "), t("friend_remove")))));
+  main.replaceChildren(h("div", { class: "start accounts friends" }, [
+    h("h1", { tabindex: "-1", class: "group-title" }, group.name),
+    h("p", { class: "lead" }, [t(group.private ? "group_private" : "group_public"), t("group_members_count", { n: group.members }), t("group_by", { name: group.author })].join(" · ")),
+    groupsAlert(),
+    notice && h("p", { class: "shared small notice" }, t(notice)),
+    h("section", {},
+      h("div", { class: "head" }, h("h2", {}, t("group_posts")),
+        h("button", { class: "button primary", type: "button", id: "group-share", onclick: () => openHistory(true) }, t("group_share"))),
+      items.length > 0 && h("ul", { class: "card platforms past" }, items.map((post) => postRow(post, group))),
+      loading && h("p", { class: "muted waiting", role: "status" }, t("loading")),
+      !loading && !items.length && !groupsProblem && h("p", { class: "muted" }, t("group_posts_empty")),
+      next && h("div", {}, h("button", { class: "button", type: "button", id: "more", disabled: loading, onclick: morePosts }, t("history_more")))),
+    group.can_invite && h("section", {}, h("h2", {}, t("group_invite")),
+      h("div", { class: "card composer" },
+        group.friends.length > 0 && h("div", { class: "field" }, h("span", { class: "label" }, t("group_invite_friends")),
+          h("div", { class: "labels" }, group.friends.map((friend) => h("button", {
+            class: "label-chip", type: "button", "aria-label": `${t("group_invite")}: ${friend.name}`, onclick: () => invite(friend.code) }, `+ ${friend.name}`)))),
+        friendForm("group-code", "group_invite_label", "group_invite", groupDraft.code, (value) => { groupDraft.code = value; },
+          (event) => { event.preventDefault(); if (groupDraft.code.trim()) invite(groupDraft.code); },
+          { placeholder: "XXXXX-XXXXX", spellcheck: "false", autocapitalize: "characters", maxlength: 40 }))),
+    h("section", {}, h("h2", {}, t("group_members")), h("ul", { class: "card platforms" }, group.people.map((person) => personRow(person)))),
+    group.invited.length > 0 && h("section", {}, h("h2", {}, t("group_invited")),
+      h("ul", { class: "card platforms" }, group.invited.map((person) => personRow(person, true)))),
+    group.own && h("section", {}, h("h2", {}, t("group_settings")),
+      h("div", { class: "card composer" },
+        friendForm("group-rename", "group_name", "friend_save", groupDraft.rename, (value) => { groupDraft.rename = value; },
+          async (event) => { event.preventDefault(); if (await saveGroup(groupDraft.rename, group.private)) { groupDraft.rename = null; render(); } }, { maxlength: 60 }),
+        visibility(group.private, setPrivate, "set"))),
+    h("div", { class: "actions" }, back, group.own
+      ? h("button", { class: "button danger", type: "button", id: "group-end", onclick: () => confirmDelete(() => endGroup("", id), t("group_delete_confirm", { name: group.name }), t("group_delete")) }, t("group_delete"))
+      : h("button", { class: "button danger", type: "button", id: "group-end", onclick: () => confirmDelete(() => endGroup("/members", id), t("group_leave_confirm", { name: group.name }), t("group_leave")) }, t("group_leave"))),
+  ].filter(Boolean)));
+}
+
+function postRow(post, group) {
+  const title = post.question || post.preview || t("summary");
+  return h("li", {},
+    h("button", { class: "entry", type: "button", onclick: () => openPost(post) },
+      h("strong", {}, title), post.question && post.preview && h("span", { class: "small" }, post.preview),
+      h("span", { class: "small muted" }, [t("shared_by", { name: post.mine ? t("group_you") : post.shared_by }),
+        about.platforms[post.platform] ?? t("shared_upload"), post.author,
+        new Date(post.created_at).toLocaleString(language, { dateStyle: "medium", timeStyle: "short" })].filter(Boolean).join(" · "))),
+    (post.mine || group.own) && h("div", { class: "actions" }, groupButton(title, "group_post_remove", "",
+      () => confirmDelete(() => removePost(post), t("group_post_remove_confirm"), t("group_post_remove")))));
 }
 
 /** Shown when a post could not be read without a login. */
@@ -1288,6 +1545,7 @@ async function enter(id) {
   changeGemini("");
   // Shows waiting requests in the header. A problem is shown when the page is opened.
   call("/api/friends").then((list) => { friends ??= list; if (view === "main") renderActions(); }).catch(() => {});
+  call("/api/groups").then((list) => { groups ??= list; if (view === "main") renderActions(); }).catch(() => {});
   // Tells the server this page is still open, so it keeps the material on this computer.
   setInterval(() => { if (!session.step) call("/api/session").catch(() => {}); }, 30_000);
 }

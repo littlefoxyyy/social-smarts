@@ -124,6 +124,14 @@ button.label-chip[aria-pressed=true] { border-color: var(--action); background: 
 .friends section { margin-top: 28px; }
 .friends h2 { margin-bottom: 10px; font-size: 1rem; }
 .friends .none { margin-top: 24px; }
+.friends section > .head { margin-bottom: 10px; flex-wrap: wrap; }
+.friends section > .head h2 { margin: 0; }
+.friends section > ul + div, .search { margin-top: 12px; }
+.search + section { margin-top: 12px; }
+.search input { min-height: 46px; padding: 10px 14px; border: 1px solid var(--field-line); border-radius: 10px; background: var(--card); }
+.friends > .actions { margin-top: 28px; }
+.group-title { overflow-wrap: anywhere; }
+.share h3 { margin-bottom: 2px; font-size: .875rem; }
 .line { display: flex; gap: 8px; }
 .line input { flex: 1; min-width: 0; }
 .line .button { min-height: 46px; }

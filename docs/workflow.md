@@ -139,6 +139,7 @@ insights/
   account.py            Checks the login token Clerk issues
   history.py            Each user's finished analyses: list in D1, files in R2
   friends.py            Friend requests, and who may open a shared history entry
+  groups.py             Groups, their members and invitations, and who may open what is shared in them
   labels.py             A user's labels on their own history entries
   database.py           Sends SQL to Cloudflare D1
 ```

@@ -61,6 +61,23 @@ Labels are for your own entries, and only you see them, also when you share an e
 - People choose their own names, so check the code before you accept a request.
 - Friends must use an app connected to the same Clerk application, D1 database and R2 bucket. The web app only answers on this Mac, so for now that means accounts that sign in on this Mac.
 
+### Groups
+
+Open **Grup** (Groups) to create a group, join one, or answer an invitation. You need a name under **Teman** (Friends) first.
+
+| | Public (default) | Private |
+| --- | --- | --- |
+| Who can find it | Everyone with an account | Members and people who are invited |
+| Who can join | Everyone, straight away, without approval | Only people who are invited |
+| Who can invite | Every member | The author |
+
+- To share, select **Bagikan** (Share) on an entry in **Riwayat** (History) and choose a group. Members see the same as a friend would, including answers added later, and a follow-up question makes their own copy.
+- Invite people with their friend code, or pick a friend. They join when they accept.
+- The author can rename the group, switch it between public and private, remove members, take entries out and delete the group. The author cannot leave it.
+- Making a private group public lets everyone with an account see what was already shared in it. Making a public group private keeps its members.
+- When someone leaves or is removed, what they shared leaves the group too. Someone removed from a public group can join again.
+- Members see each other's names, not friend codes. An invitation shows who sent it.
+
 ## What you get
 
 Without a question, in this order: what is in the content (every photo, or every part of the video), an explanation of it, a summary, and insights into what the content is really about. Each item has its key points, and diagrams, charts, code, prompts, tables and other useful text can be copied as Markdown or as text. Diagrams become Mermaid, charts become the table behind them, and values read from an axis are marked as estimates. With a question: a direct answer first, then what supports it. You can ask for the summary later too.
@@ -123,7 +140,7 @@ The first video with speech downloads the transcription model once (Whisper smal
 | Google, through the user's Antigravity account (web app), or Anthropic, through Claude Code (command line) | Caption, creator name, public counts, transcript, text in the pictures, up to 20 frames and photos and your question |
 
 | Clerk | Your sign-in details, when you sign in to the web app |
-| Cloudflare R2 and D1 | From the web app: the video, its frames, the evidence, your questions and the answers, under your user ID; also your friend name and code, your friends, what you share, and your labels |
+| Cloudflare R2 and D1 | From the web app: the video, its frames, the evidence, your questions and the answers, under your user ID; also your friend name and code, your friends, your groups, what you share, and your labels |
 
 Transcription and text recognition run locally. What Google or Anthropic keeps follows the settings and terms of the account used.
 
