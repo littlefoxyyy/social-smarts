@@ -30,7 +30,6 @@ def test_video_link_is_rebuilt_without_tracking():
 @pytest.mark.parametrize("link, code", [
     ("https://www.tiktok.com/@maker", "not_a_post"),
     ("https://www.tiktok.com/foryou", "not_a_post"),
-    ("https://www.tiktok.com/@maker/photo/7000000000000000001", "photo_post"),
     ("https://tiktok.com.evil.example/@m/video/7000000000000000001", "unsupported_host"),
     ("https://www.tiktok.com@evil.example/@m/video/7000000000000000001", "not_a_link"),
     ("http://www.tiktok.com/@m/video/7000000000000000001", "not_a_link"),
@@ -53,6 +52,7 @@ def test_other_links_are_rejected_without_any_request(link, code):
     ("https://www.instagram.com/nasa/p/BQ0eAlwhDrw/", "instagram", "BQ0eAlwhDrw", "https://www.instagram.com/p/BQ0eAlwhDrw/"),
     ("https://twitter.com/jack/status/20?s=20", "x", "20", "https://x.com/i/status/20"),
     ("https://x.com/jack/status/20/photo/1", "x", "20", "https://x.com/i/status/20"),
+    ("https://www.tiktok.com/@maker/photo/7000000000000000001", "tiktok", "7000000000000000001", "https://www.tiktok.com/@maker/video/7000000000000000001"),
     ("https://www.threads.net/@zuck/post/CuXFPIeLLod", "threads", "CuXFPIeLLod", "https://www.threads.com/t/CuXFPIeLLod"),
     ("https://m.facebook.com/watch/?v=274175099429670&ref=x", "facebook", "274175099429670", "https://www.facebook.com/watch/?v=274175099429670"),
     ("https://www.facebook.com/page.name/videos/some-title/3676516585958356/", "facebook", "3676516585958356", "https://www.facebook.com/watch/?v=3676516585958356"),

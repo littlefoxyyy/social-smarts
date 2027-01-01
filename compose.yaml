@@ -13,6 +13,7 @@ services:
       # A file, not environment variables, so programs the app starts never receive the keys.
       - ./.env:/app/.env:ro
       - data:/data
+      - accounts:/accounts      # every user's own Antigravity login; keep it private
     networks: [proxy]
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
@@ -28,6 +29,7 @@ services:
       options: {max-size: 10m, max-file: "3"}
 volumes:
   data:
+  accounts:
 networks:
   proxy:
     external: true

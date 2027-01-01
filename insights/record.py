@@ -5,9 +5,9 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
-EXTRACTOR_VERSION = 2
+EXTRACTOR_VERSION = 4
 
-Kind = Literal["caption", "speech", "ocr", "frame"]
+Kind = Literal["caption", "speech", "ocr", "frame", "photo"]
 Status = Literal["available", "sampled", "partial", "absent", "unavailable", "failed"]
 
 
@@ -44,6 +44,7 @@ class Evidence(Frozen):
     end_s: float | None = None
     method: str
     unclear: bool = False
+    photo: int | None = None  # which photo of the post, counted from 1
     image: str | None = None  # file name inside the record's private folder
 
 
@@ -62,11 +63,11 @@ class Record(Frozen):
 
 
 def number(items):
-    """Order evidence by caption, then time, then kind, and give it IDs."""
-    order = {"caption": 0, "speech": 1, "ocr": 2, "frame": 3}
+    """Order evidence by caption, then the video by time, then every photo with its text. Give it IDs."""
+    order = {"caption": 0, "speech": 1, "photo": 2, "ocr": 3, "frame": 4}
     items = sorted(
         items,
-        key=lambda e: (e.kind != "caption", e.start_s or 0.0, order[e.kind]),
+        key=lambda e: (e.kind != "caption", e.photo or 0, e.start_s or 0.0, order[e.kind]),
     )
     return tuple(
         item.model_copy(update={"id": f"E{i}"}) for i, item in enumerate(items, 1)

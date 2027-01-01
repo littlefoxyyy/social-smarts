@@ -11,7 +11,6 @@ class Platform:
     posts: tuple[tuple[str, str], ...]  # (pattern, clean link built from its groups)
     short: str | None = None            # paths that redirect to a post
     short_hosts: tuple[str, ...] = ()   # hosts where every path redirects to a post
-    photo: str | None = None            # posts known to be unsupported
     login_domain: str | None = None     # None when a login would not help
     login_cookies: tuple[str, ...] = () # any of these means "signed in"
     login_also: tuple[str, ...] = ()    # further domains to clear when disconnecting
@@ -26,10 +25,9 @@ PLATFORMS = {
     "tiktok": Platform(
         "TikTok",
         ("tiktok.com", "www.tiktok.com", "m.tiktok.com"),
-        ((r"/@(?P<user>[\w.-]*)/video/(?P<post>\d{5,25})/?", "https://www.tiktok.com/@{user}/video/{post}"),),
+        ((r"/@(?P<user>[\w.-]*)/(?:video|photo)/(?P<post>\d{5,25})/?", "https://www.tiktok.com/@{user}/video/{post}"),),
         short=r"/t/[\w-]+/?",
         short_hosts=("vt.tiktok.com", "vm.tiktok.com"),
-        photo=r"/@[\w.-]*/photo/\d+/?",
         login_domain="tiktok.com", login_cookies=("sessionid",),
         login_page="https://www.tiktok.com/login",
     ),
@@ -103,8 +101,3 @@ def match_post(platform, host, target):
 def is_short(platform, host, path):
     p = PLATFORMS[platform]
     return host in p.short_hosts or bool(p.short and re.fullmatch(p.short, path, re.ASCII))
-
-
-def is_photo(platform, path):
-    pattern = PLATFORMS[platform].photo
-    return bool(pattern and re.fullmatch(pattern, path, re.ASCII))

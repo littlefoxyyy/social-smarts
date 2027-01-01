@@ -3,6 +3,7 @@
 import json
 import re
 
+from .blocks import blocks
 from .text import t
 
 ESCAPE = re.compile(r"([\\`*_\[\]|~$!]|(?<!&)#)")
@@ -24,6 +25,8 @@ def clock(seconds):
 
 
 def when(item):
+    if item.photo:
+        return str(item.photo)
     if item.start_s is None:
         return ""
     start, end = clock(item.start_s), clock(item.end_s)
@@ -32,13 +35,16 @@ def when(item):
 
 def label(item, language):
     place = when(item)
-    return f"{item.id} · {t(item.kind, language)}" + (f" · {place}" if place else "")
+    kind = "photo_text" if item.photo and item.kind == "ocr" else item.kind
+    if item.photo:
+        return f"{item.id} · {t(kind, language)} {place}"
+    return f"{item.id} · {t(kind, language)}" + (f" · {place}" if place else "")
 
 
 def coverage_rows(record, language, result=None):
     """One row per kind of evidence: name, status code, status and details."""
     rows = []
-    for name in ("caption", "speech", "screen_text", "visuals", "other_media"):
+    for name in ("caption", "speech", "screen_text", "visuals", "photos", "photo_text", "other_media"):
         item = record.coverage.get(name)
         if not item:
             continue
@@ -47,7 +53,7 @@ def coverage_rows(record, language, result=None):
             details.append(t("gap", language, s=item.largest_gap_s))
         if item.missing:
             details.append(t("missing", language, times=", ".join(clock(a) for a, _ in item.missing)))
-        if name == "visuals" and result:
+        if result and name == ("visuals" if "visuals" in record.coverage else "photos"):
             details.append(t("images_sent", language, n=result.images_sent))
             if result.images_skipped:
                 details.append(t("images_skipped", language, n=result.images_skipped))
@@ -73,8 +79,13 @@ def answer_text(result):
     return f"**{t(prefix, result.language)}.** {text}" if prefix else text
 
 
+def lead_sections(question):
+    """Shown before the summary: what is in the content, then what it means. An answer comes first."""
+    return () if question else ("identifications", "explanations")
+
+
 def section_order(question):
-    """A summary leads with insights. An answer leads with what supports it."""
+    """What follows. A summary leads with insights. An answer leads with what supports it."""
     first = ("conflicts", "observations", "interpretations") if question else ("interpretations", "observations", "conflicts")
     return (*first, "recommendations", "unanswered")
 
@@ -96,6 +107,16 @@ def to_markdown(result):
     if result.question:
         out.append(f"- **{t('question', language)}:** {plain(result.question)}")
 
+    for name in lead_sections(result.question):
+        entries = getattr(report, name)
+        if entries:
+            out += ["", f"## {t(name, language)}"]
+            for entry in entries:
+                out += ["", f"### {plain(entry.title)}", "", plain(entry.text) + references(entry.evidence)]
+                if entry.points:
+                    out += ["", *(f"- {plain(point)}" for point in entry.points)]
+                for block in blocks(entry, plain):
+                    out += ["", f"**{plain(block['label'])}**" + (f" ({t('estimated', language)})" if block.get("estimated") else ""), "", block["markdown"]]
     heading = "answer" if result.question else "summary"
     out += ["", f"## {t(heading, language)}", "", answer_text(result) + references(report.answer.evidence)]
     for name in section_order(result.question):
@@ -112,11 +133,11 @@ def to_markdown(result):
     out += [f"- {line}" for line in coverage_lines(record, language, result)]
     out += ["", t("limits", language), "", f"## {t('evidence', language)}", ""]
     for item in record.evidence:
-        if item.kind != "frame":
+        if item.kind not in ("frame", "photo"):
             note = f" ({t('unclear', language)})" if item.unclear else ""
             out.append(f"- **{label(item, language)}**{note}: {plain(item.text)}")
-    cited = {i for c in [report.answer, *report.observations, *report.interpretations, *report.conflicts] for i in c.evidence}
-    out += [f"- **{label(e, language)}**" for e in record.evidence if e.kind == "frame" and e.id in cited]
+    cited = {i for c in [report.answer, *report.identifications, *report.explanations, *report.observations, *report.interpretations, *report.conflicts] for i in c.evidence}
+    out += [f"- **{label(e, language)}**" for e in record.evidence if e.kind in ("frame", "photo") and e.id in cited]
     return "\n".join(out) + "\n"
 
 

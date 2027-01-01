@@ -8,7 +8,7 @@ import pytest
 import cli
 from conftest import LINK, FakeModel, FakeSource, report
 from insights.errors import Blocked, ModelError, Unreachable
-from insights.models.base import BadFormat, Claim
+from insights.models.base import BadFormat, Claim, Topic
 from insights.render import to_json, to_markdown
 from insights.workflow import ask, prepare, prepare_upload
 
@@ -126,11 +126,13 @@ def test_command_line_writes_a_report(store, tmp_path, monkeypatch):
 def test_no_question_asks_for_a_summary_with_insights_first(store):
     record, _ = ready(store)
     lists = dict(interpretations=[Claim(text="Pesan", evidence=["E1"], quote=None)],
-                 observations=[Claim(text="Poin", evidence=["E1"], quote=None)])
+                 observations=[Claim(text="Poin", evidence=["E1"], quote=None)],
+                 identifications=[Topic(title="Isi", text="Teks", evidence=["E1"])],
+                 explanations=[Topic(title="Arti", text="Teks", evidence=["E1"])])
     model = FakeModel(report(**lists))
     text = to_markdown(ask(record, "", model, store))
     assert "summary of three to five sentences" in model.requests[0][1]
-    assert text.index("## Ringkasan") < text.index("## Insight") < text.index("## Poin utama")
+    assert text.index("## Identifikasi isi") < text.index("## Penjelasan") < text.index("## Ringkasan") < text.index("## Insight") < text.index("## Poin utama")
     text = to_markdown(ask(record, "Berapa?", model, store))
     assert "Question: Berapa?" in model.requests[1][1] and "insights" not in model.requests[1][1]
     assert text.index("## Jawaban") < text.index("## Poin utama") < text.index("## Insight")

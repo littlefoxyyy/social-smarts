@@ -86,6 +86,25 @@ class FakeModel:
         return (reply(request) if callable(reply) else reply), self.name
 
 
+class FakeAccounts:
+    """Everyone is signed in to Gemini and gets the same model. test_antigravity.py checks real accounts."""
+
+    def __init__(self, model):
+        self._model = model
+
+    def account(self, user):
+        return self
+
+    def model(self):
+        return self._model
+
+    def state(self):
+        return {"signed_in": True}
+
+    def close(self):
+        pass
+
+
 class FakeSource:
     """Stands in for TikTok and counts every request made to it."""
 

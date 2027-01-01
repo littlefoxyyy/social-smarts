@@ -12,15 +12,15 @@ from .extract.all import extract
 from .models.base import Answer, BadFormat, Report, build_request
 from .record import Record, Source, now, number
 from .resolve import redirect_target, resolve
-from .sources.download import Downloader, Facebook, Unreadable, YouTube
+from .sources.download import Facebook, Instagram, LinkedIn, TikTok, Unreadable, X, YouTube
 from .sources.upload import Upload
-from .verify import remove_failed, verify
+from .verify import remove_failed, remove_invented, unidentified, verify
 
 SOURCES = {
-    "tiktok": Downloader,
-    "instagram": Downloader,
-    "x": Downloader,
-    "linkedin": Downloader,
+    "tiktok": TikTok,
+    "instagram": Instagram,
+    "x": X,
+    "linkedin": LinkedIn,
     "youtube": YouTube,
     "facebook": Facebook,
     "threads": Unreadable,
@@ -120,6 +120,8 @@ def ask(record, question, model, store, language="id", progress=_quiet):
             report, errors = None, [("report", str(error))]
         else:
             errors = verify(report.model_dump(), visible)
+            if not request.question:
+                errors += unidentified(report.model_dump(), visible)
             if not errors:
                 break
         request.corrections = [f"{path}: {problem}" for path, problem in errors]
@@ -128,6 +130,10 @@ def ask(record, question, model, store, language="id", progress=_quiet):
         raise ModelError("model_bad_format")
 
     report, removed, answer_failed = remove_failed(report, errors)
+    report, invented = remove_invented(report, request.record)
+    removed += invented
+    if request.question:                   # a question gets its answer first and nothing before it
+        report = report.model_copy(update={"identifications": [], "explanations": []})
     if answer_failed:
         empty = Answer(status="unanswerable", text="", evidence=[])
         report = report.model_copy(update={"answer": empty})

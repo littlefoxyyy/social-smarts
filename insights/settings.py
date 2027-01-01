@@ -11,7 +11,7 @@ NAMES = (
     "CLERK_PUBLISHABLE_KEY", "R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_BUCKET",
     "D1_DATABASE_ID", "D1_API_TOKEN",
 )
-OPTIONAL = ("INSIGHTS_ANTHROPIC_API_KEY", "INSIGHTS_PUBLIC_URL")   # only for hosting
+OPTIONAL = ("INSIGHTS_PUBLIC_URL",)   # only for hosting
 
 
 class MissingSettings(Exception):

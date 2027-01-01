@@ -54,14 +54,19 @@ flowchart TD
 | Reading speech, text and images | 3 and 4 | Continues with what worked and lists what is missing |
 | Writing the answer with *model name* | 5 and 6 | Keeps the record; offers retry or another model |
 
-The report always uses this order:
+Without a question, the report uses this order:
 
-1. **Answer** to the question, or a short summary if none was asked
-2. **What the post says and shows**, with references
-3. **What it likely means**, labelled as interpretation
-4. **What to do next**
-5. **Conflicts and unanswered questions**
-6. **Coverage**: what was available, partial or missing
+1. **What is in the content**: one entry for every photo sent to the model, or for each part of a video, with its key points and the diagrams, charts, code, prompts, tables or text worth copying
+2. **Explanation** of what was identified, in plain paragraphs
+3. **Summary**
+4. **Insights**, labelled as interpretation
+5. **What to do next**
+6. **Conflicts and unanswered questions**
+7. **Coverage**: what was available, partial or missing
+
+Copyable text whose words are mostly missing from the text the computer read is removed. If a photo sent to the model has no entry, the model is asked once to correct the report.
+
+With a question, the **answer** comes first, followed by what the post says and shows, and then parts 4 to 7.
 
 Selecting a reference opens the moment in the video, the slide, the page or the caption passage.
 
@@ -125,6 +130,7 @@ insights/
   record.py             Step 4; the evidence record and its format
   models/base.py        Step 5; report format, prompt and common model interface
   models/claude_code.py Step 5; one file per provider
+  blocks.py             Diagrams, charts, tables and code as Markdown and text
   verify.py             Step 6
   render.py             Step 7; Markdown and JSON
   text.py               Every sentence shown, in Indonesian and English
@@ -182,7 +188,7 @@ Within release 1, build in this order: evidence record, model call without tools
 
 | Decision | Release 1 | Still open |
 | --- | --- | --- |
-| Model | Claude, `claude-opus-5-6`, through the signed-in Claude Code program with all tools off. No API key. The app never switches model on its own. | GPT and Gemini, in release 2 |
+| Model | Web app: Gemini and the other models each user's own Antigravity account offers, through `agy`, chosen by the user. Command line: Claude, `claude-opus-5-6`, through Claude Code with all tools off. No API key. If a chosen model is no longer offered, the first one on the list is used. | GPT |
 | Transcription | Local, Whisper small | A larger model if Indonesian accuracy is not good enough |
 | Keeping media | Until about 10 minutes after the page closes or the app stops, at most 24 hours | |
 | Report language | Indonesian, with English as an option | |

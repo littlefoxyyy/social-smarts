@@ -24,6 +24,7 @@ const friendDraft = { name: null, code: "" };
 let connecting = null;        // the platform being connected, or "all"
 let accountsProblem = null;
 let afterLogin = null;        // the platform whose post should be tried again after signing in
+let gemini = { busy: false, problem: null, code: "", reading: false, unread: false };   // signing in to the user's Antigravity account
 let browser = null;           // where the user says they are signed in
 const draft = { type: "link", link: "", text: "", caption: "", question: "", video: null };
 
@@ -38,12 +39,12 @@ function h(tag, props = {}, ...children) {
     else if (key === "value") node.value = value;
     else node.setAttribute(key, value === true ? "" : value);
   }
-  node.append(...children.flat().filter((c) => c !== null && c !== undefined && c !== false));
+  node.append(...children.flat(2).filter((c) => c !== null && c !== undefined && c !== false));
   return node;
 }
 
 function t(key, values = {}) {
-  return about.text[language][key].replace(/\{(\w+)\}/g, (_, name) => values[name] ?? "");
+  return (about.text[language][key] ?? key.replaceAll("_", " ")).replace(/\{(\w+)\}/g, (_, name) => values[name] ?? "");
 }
 
 function clock(seconds) {
@@ -52,10 +53,13 @@ function clock(seconds) {
 }
 
 function when(item) {
+  if (item.photo) return String(item.photo);
   if (item.start_s === null) return "";
   const [a, b] = [clock(item.start_s), clock(item.end_s)];
   return a === b ? a : `${a}–${b}`;
 }
+
+const kindName = (item) => t(item.photo && item.kind === "ocr" ? "photo_text" : item.kind);
 
 /** The platform a pasted link belongs to. The server checks the link itself. */
 function detect(text) {
@@ -119,6 +123,7 @@ function poll() {
       session = await call("/api/session");
       if (JSON.stringify([session.step, session.results.length]) !== before || !session.step) render();
       poll();
+      if (!session.step) loadLimits();     // a report has just used some
     } catch { localProblem("server_gone"); }
   }, 500);
 }
@@ -229,17 +234,17 @@ function startOver() {
 function stepText(step) {
   const platform = session.post?.source.platform ?? (draft.type === "link" ? detect(draft.link) : null);
   if (step === "fetching" && about.platforms[platform]) return t("fetching_from", { platform: about.platforms[platform] });
-  return t(step, { model: about.model });
+  return t(step, { model: modelName() });
 }
 
 function renderStart() {
   const busy = Boolean(session.step);
-  main.replaceChildren(h("div", { class: "start" },
+  main.replaceChildren(h("div", { class: "start" }, [
     h("h1", {}, t("headline")),
     h("p", { class: "lead" }, t("tagline")),
-    busy ? progress() : composer(),
-    h("p", { class: "disclosure" }, t("disclosure", { n: about.max_images, provider: about.provider, model: about.model })),
-    h("p", { class: "disclosure" }, t("history_notice"))));
+    busy ? progress() : session.gemini.signed_in ? composer() : geminiCard(),
+    session.gemini.signed_in && h("p", { class: "disclosure" }, t("gemini_disclosure", { n: about.max_images, model: modelName() })),
+    h("p", { class: "disclosure" }, t("history_notice"))].filter(Boolean)));
 }
 
 function progress() {
@@ -270,6 +275,8 @@ function composer() {
     type === "text" && field("text", "post_text", "text", {}, "textarea"),
     field("question", "question_optional", "question", { placeholder: t("question_example"), "aria-describedby": "question-hint" }),
     h("p", { class: "small muted hint", id: "question-hint" }, t("question_hint")),
+    modelPicker(),
+    limitsView(),
     problemBox(),
     h("button", { class: "button primary", type: "submit" }, t("analyze")));
 }
@@ -306,6 +313,108 @@ function videoField() {
     h("strong", {}, t("drop_video")),
     h("span", { class: "small muted", id: "video-limits" }, t("video_limits")));
   return zone;
+}
+
+// The user's own Gemini account. Google shows a code, which the user brings back here.
+
+const modelName = () => session.gemini.models.find((m) => m.id === session.gemini.model)?.name ?? "Gemini";
+
+async function changeGemini(path, options) {
+  gemini.busy = true;
+  gemini.problem = null;
+  render();
+  try { session = await call(`/api/gemini${path}`, options); } catch (error) {
+    gemini.problem = error.status === 409 ? null : friendProblem(error);
+    // A code that was refused also ends that sign-in on the server.
+    await call("/api/session").then((state) => { session = state; }, () => {});
+  }
+  gemini.busy = false;
+  if (session.gemini.signed_in && session.error?.code === "agy_sign_in") session.error = null;
+  render();
+  if (session.gemini.signed_in && !session.gemini.limits) loadLimits();
+}
+
+/** Takes a few seconds, so the page never waits for it. */
+async function loadLimits() {
+  if (gemini.reading || !session.gemini.signed_in) return;
+  gemini.reading = true;
+  gemini.unread = false;
+  render();
+  try { session.gemini = (await call("/api/gemini/limits")).gemini; } catch { gemini.unread = true; }
+  gemini.reading = false;
+  render();
+}
+
+const WINDOWS = { "5h": "5h", "5-hour": "5h", "5_hour": "5h", "five_hour": "5h", "five-hour": "5h", daily: "daily", "24h": "daily", weekly: "weekly", "7d": "weekly", monthly: "monthly" };
+
+function limitsView() {
+  const { limits, signed_in } = session.gemini;
+  if (!signed_in) return null;
+  const groups = [...new Set((limits ?? []).map((limit) => limit.group))];
+  return h("div", { class: "limits small" },
+    h("div", { class: "limits-head" }, h("span", { class: "label" }, t("limits_title")),
+      h("button", { class: "button", type: "button", id: "limits-refresh", disabled: gemini.reading || Boolean(session.step), onclick: loadLimits }, t(gemini.reading ? "loading" : "limits_refresh"))),
+    gemini.unread && h("p", { class: "muted", role: "status" }, t("limits_failed")),
+    limits?.length === 0 && h("p", { class: "muted" }, t("limits_none")),
+    groups.map((group) => h("div", { class: "limit-group" }, group && h("span", { class: "muted" }, group),
+      limits.filter((limit) => limit.group === group).map(limitRow))));
+}
+
+function limitRow({ name, window: period, left, resets }) {
+  const known = typeof left === "number";
+  const title = WINDOWS[period] ? t(`limit_${WINDOWS[period]}`) : name || period;
+  // Rounded down, so 0% is never shown as something left.
+  const amount = known ? t("limit_left", { n: Math.floor(Math.max(0, Math.min(1, left)) * 100) }) : t("limit_unknown");
+  const time = resets && !Number.isNaN(Date.parse(resets)) && new Date(resets).toLocaleString(language, { dateStyle: "medium", timeStyle: "short" });
+  return h("div", { class: known && left < 0.2 ? "limit low" : "limit" },
+    h("div", { class: "limit-text" }, h("span", {}, title), h("strong", {}, amount)),
+    known && h("div", { class: "limit-bar", "aria-hidden": "true" }, h("span", { style: { width: `${Math.max(0, Math.min(1, left)) * 100}%` } })),
+    time && h("span", { class: "muted" }, t("limit_resets", { time })));
+}
+
+function geminiCard() {
+  const { signed_in, checked, email, sign_in_page } = session.gemini;
+  const { busy, problem } = gemini;
+  const cancel = h("button", { class: "button", type: "button", id: "gemini-cancel", disabled: busy, onclick: () => { gemini.code = ""; changeGemini("/sign-in", { method: "DELETE" }); } }, t("cancel"));
+  const connect = async (event) => {
+    event.preventDefault();
+    const code = gemini.code.trim();
+    if (!code || busy) return;
+    gemini.code = "";
+    await changeGemini("/sign-in", { method: "PUT", data: { language, code } });
+  };
+  return h("div", { class: "card composer gemini" },
+    problem && h("div", { class: "alert", role: "alert" }, problem[language]),
+    signed_in ? [
+      h("div", { class: "line" }, h("div", {}, h("strong", {}, t("connected")), h("span", { class: "small muted state" }, email)),
+        h("button", { class: "button", type: "button", id: "gemini-disconnect", disabled: busy, "aria-label": `${t("disconnect")} Gemini`,
+          onclick: () => confirmDelete(() => changeGemini("", { method: "DELETE" }), t("gemini_disconnect_confirm"), t("disconnect")) }, t("disconnect"))),
+      modelPicker(),
+      limitsView(),
+    ] : [
+      h("h2", {}, t("gemini_title")),
+      h("p", {}, t("gemini_lead")),
+      sign_in_page ? [
+        h("p", {}, t("gemini_step_open")),
+        h("div", { class: "actions" }, h("a", { class: "button primary", id: "gemini-page", href: sign_in_page, target: "_blank", rel: "noreferrer" }, t("gemini_open")), cancel),
+        h("form", { class: "field", novalidate: true, onsubmit: connect },
+          h("label", { for: "gemini-code" }, t("gemini_code")),
+          h("div", { class: "line" },
+            h("input", { id: "gemini-code", value: gemini.code, autocomplete: "off", spellcheck: "false", maxlength: 4000, oninput: (e) => { gemini.code = e.target.value; } }),
+            h("button", { class: "button primary", type: "submit", id: "gemini-connect", disabled: busy }, t("gemini_connect")))),
+      ] : checked ? h("div", {}, h("button", { class: "button primary", type: "button", id: "gemini-start", disabled: busy, onclick: () => changeGemini("/sign-in", { method: "POST" }) }, t("gemini_start")))
+        : !busy && h("div", {}, h("button", { class: "button", type: "button", id: "gemini-again", onclick: () => changeGemini("") }, t("retry"))),
+      h("p", { class: "small muted" }, t("gemini_privacy")),
+    ],
+    busy && h("p", { class: "small muted waiting", role: "status" }, t("gemini_waiting")));
+}
+
+function modelPicker(id = "model") {
+  const { models, model, signed_in } = session.gemini;
+  return signed_in && h("div", { class: "field" },
+    h("label", { for: id }, t("model")),
+    h("select", { id, disabled: gemini.busy || Boolean(session.step), onchange: (e) => changeGemini("/model", { method: "PUT", data: { language, model: e.target.value } }) },
+      models.map(({ id: key, name }) => h("option", { value: key, selected: key === model }, name))));
 }
 
 // Accounts
@@ -390,7 +499,10 @@ function renderAccounts() {
   const browsers = Object.entries(about.browsers);
   browser ??= browsers[0]?.[0];
   main.replaceChildren(h("div", { class: "start accounts" },
-    h("h1", { tabindex: "-1" }, t("accounts_title")),
+    h("h1", { tabindex: "-1" }, t("accounts")),
+    h("h2", {}, "Gemini"),
+    geminiCard(),
+    h("h2", {}, t("accounts_title")),
     h("p", { class: "lead" }, t("accounts_lead")),
     accountsProblem && h("div", { class: "alert", role: "alert" }, accountsProblem[language]),
     !about.window && h("div", { class: "alert" }, t("window_unavailable")),
@@ -719,7 +831,7 @@ function problemBox() {
   const { error } = session;
   if (!error) return null;
   const steps = error.code === "login_required" && !session.post && loginSteps();
-  const offerUpload = ["post_blocked", "download_failed", "unreachable", "unsupported_host", "photo_post", "platform_unreadable", "login_required", "live_video", "too_long", "no_evidence"].includes(error.code) && draft.type === "link";
+  const offerUpload = ["post_blocked", "download_failed", "unreachable", "unsupported_host", "platform_unreadable", "login_required", "live_video", "too_long", "no_evidence"].includes(error.code) && draft.type === "link";
   const unsaved = error.code === "history_not_saved";
   const buttons = [
     unsaved && h("button", { class: "button", type: "button", onclick: () => act(() => call("/api/save", { method: "POST" })) }, t("save_again")),
@@ -729,6 +841,7 @@ function problemBox() {
     offerUpload && h("button", { class: "button", type: "button", onclick: () => { draft.type = "video"; session.error = null; render(); } }, t("upload_instead")),
     offerUpload && h("button", { class: "button", type: "button", onclick: () => { draft.type = "text"; session.error = null; render(); } }, t("paste_instead")),
   ].filter(Boolean);
+  if (error.code === "agy_sign_in" && !session.gemini.signed_in && session.post) return geminiCard();
   return h("div", { class: "alert", role: "alert" }, h("p", {}, error.text[language]), steps,
     steps && h("p", { class: "small muted" }, t("login_other")),
     buttons.length ? h("div", { class: "actions" }, buttons) : null);
@@ -756,7 +869,7 @@ function renderReport(typed) {
         e.preventDefault();
         const question = input.value.trim();
         if (question && !session.step) { input.value = ""; ask(question); }
-      } }, input, h("button", { class: "button primary", type: "submit", disabled: busy }, t("send"))))),
+      } }, input, h("button", { class: "button primary", type: "submit", disabled: busy }, t("send")))), modelPicker(), limitsView()),
     panel(post)));
   if (playing) player.play().catch(() => {});
   if (busy && results.length) main.querySelector(".progress").scrollIntoView({ block: "center" });
@@ -767,32 +880,251 @@ function renderReport(typed) {
 function resultView(result, index, latest) {
   const { answer } = result;
   const tag = result.answer_failed ? null : { partial: "partial_answer", unanswerable: "unanswerable" }[answer.status];
-  const sections = result.sections
-    .filter((name) => result[name].length)
-    .map((name) => h("section", { class: `section${name === "conflicts" ? " conflict" : ""}` }, h("h3", {}, t(name)),
-      h("ul", {}, result[name].map((entry) => h("li", {}, h("p", {}, entry.text ?? entry), references(entry.evidence))))));
+  const names = (list) => (list ?? []).filter((name) => result[name]?.length);
+  const place = (name) => `part-${index}-${name}`;
+  const main = result.question ? "answer" : "summary";
+  const answerPart = h("section", { class: "answer", id: place(main) },
+    h("div", { class: "head" }, h("h2", { class: result.question ? "asked small" : null }, result.question || t("summary")),
+      !result.answer_failed && copyButton((md) => listing(result.question || t("summary"), answer.text, md))),
+    tag && h("span", { class: "tag" }, t(tag)),
+    h("p", { class: result.question ? "text" : "text summary" }, result.answer_failed ? t("answer_failed") : rich(answer.text)),
+    references(answer.evidence));
+  const lead = names(result.lead).map((name) => h("section", { class: `section lead ${name}`, id: place(name) },
+    h("div", { class: "head" }, h("h2", {}, t(name)), copyButton((md) => listing(t(name), topicsText(result[name], md), md))),
+    h("ol", {}, result[name].map((topic, i) => topicCard(topic, name === "identifications" ? i + 1 : null)))));
+  const sections = names(result.sections).map((name) => h("section", { class: `section${name === "conflicts" ? " conflict" : ""}`, id: place(name) },
+    h("div", { class: "head" }, h("h2", {}, t(name)), copyButton((md) => listing(t(name), listText(result[name]), md))),
+    h("ul", { class: "marked" }, result[name].map((entry) => h("li", {}, h("p", {}, rich(entry.text ?? entry)), references(entry.evidence))))));
   const extra = [
     ...sections,
     result.claims_removed ? h("p", { class: "small muted" }, t("removed", { n: result.claims_removed })) : null,
     h("div", { class: "actions" }, h("span", { class: "small muted" }, t("export")),
       ["md", "json"].map((kind) => h("a", { class: "button", href: `/export/${index}.${kind}`, download: true }, kind === "md" ? "Markdown" : "JSON"))),
   ];
-  return h("article", { class: "result" },
-    h("div", { class: "answer" },
-      h("h2", { class: "asked small" }, result.question || t("summary")),
-      tag && h("span", { class: "tag" }, t(tag)),
-      h("p", { class: result.question ? "text" : "text summary" }, result.answer_failed ? t("answer_failed") : answer.text),
-      references(answer.evidence)),
-    latest ? h("div", { class: "sections" }, extra) : h("details", {}, h("summary", {}, t("details")), h("div", { class: "sections" }, extra)));
+  const parts = [...names(result.lead), main, ...names(result.sections)];
+  const contents = latest && h("nav", { class: "contents", "aria-label": t("contents") },
+    h("div", {}, parts.map((name) => h("button", { type: "button", onclick: () => document.getElementById(place(name)).scrollIntoView({ block: "start" }) },
+      t(name), Array.isArray(result[name]) && h("span", { class: "muted" }, ` ${result[name].length}`)))),
+    copyButton((md) => reportText(result, md), t("copy_all")));
+  return h("article", { class: "result" }, contents, latest && lead, answerPart,
+    latest ? h("div", { class: "sections" }, extra) : h("details", {}, h("summary", {}, t("details")), h("div", { class: "sections" }, lead, extra)));
+}
+
+// One thing found in the post: the idea, its points, and what can be copied from it.
+function topicCard(topic, number) {
+  const cited = topic.evidence.map(evidence).filter(Boolean);
+  const photos = number ? cited.filter((e) => e.kind === "photo" || e.kind === "frame") : [];
+  const picture = photos[0];
+  // The picture stands for its own reference and for the text read from it.
+  const others = cited.filter((e) => e !== picture && !(picture?.photo && e.photo === picture.photo)).map((e) => e.id);
+  const name = picture && [kindName(picture), when(picture)].filter(Boolean).join(" ");
+  return h("li", { class: "card topic" },
+    picture && h("button", { class: "thumb", type: "button", "data-evidence": picture.id, "aria-pressed": String(chosen === picture.id), "aria-label": name, title: name,
+      onclick: (e) => show(picture.id, e.currentTarget) }, h("img", { src: `/media/${picture.id}?${session.post.id}`, alt: "", loading: "lazy" }), h("span", { "aria-hidden": "true" }, picture.photo ?? when(picture))),
+    h("div", { class: "topic-text" },
+      h("div", { class: "head" }, h("h3", {}, number && !picture ? `${number}. ` : "", topic.title), copyButton((md) => topicText(topic, md))),
+      h("p", {}, rich(topic.text)),
+      topic.points?.length > 0 && h("ul", { class: "marked" }, topic.points.map((point) => h("li", {}, rich(point)))),
+      references(others)),
+    blocksOf(topic).length > 0 && h("div", { class: "snippets" }, blocksOf(topic).map(blockView),
+      h("p", { class: "small muted" }, t("snippet_note"))));
+}
+
+// A server started before diagrams existed sends only the snippets. They must still be shown.
+function blocksOf(topic) {
+  return topic.blocks ?? (topic.snippets ?? []).map((snippet) => {
+    const fence = "`".repeat(Math.max(3, ...(snippet.text.match(/`+/g) ?? []).map((run) => run.length + 1)));
+    return { ...snippet, markdown: `${fence}\n${snippet.text}\n${fence}` };
+  });
+}
+
+// A diagram, chart, table, or a piece of code or text. The server prepares both versions for copying.
+function blockView(block) {
+  const lines = block.text.split("\n").length;
+  const plain = !block.paths && !block.rows;
+  const body = block.paths ? diagramView(block) : block.rows ? tableView(block.rows) : h("pre", { tabindex: "0" }, block.text);
+  return h("div", { class: `snippet block-${block.kind}` },
+    h("details", { open: !plain || lines <= 8 || null }, h("summary", {}, h("strong", {}, block.label),
+      h("span", { class: "muted" }, ` · ${t(`snippet_${block.kind}`)}${plain && lines > 1 ? ` · ${t("lines", { n: lines })}` : ""}${block.estimated ? ` · ${t("estimated")}` : ""}`)), body),
+    copyButton((md) => (md ? block.markdown : block.text)));
+}
+
+// Boxes in steps from left to right, or from top to bottom when there is no room, with the arrows drawn between them.
+function diagramView(block) {
+  const drawn = block.boxes && diagramSteps(block);
+  if (!drawn) return diagramLines(block);
+  const { step, aside } = drawn;
+  const boxes = block.boxes.map((box) => {
+    const [title, ...rest] = box.text.split("\n");
+    return h("div", { class: "box" }, box.group && h("small", {}, box.group), h("strong", {}, title), rest.join("\n"));
+  });
+  const steps = Array.from({ length: Math.max(...step) + 1 }, (_, n) => h("div", { class: "column" }, boxes.filter((_, i) => step[i] === n)));
+  const labels = block.arrows.map((arrow) => arrow.label && h("em", {}, arrow.label));
+  const lines = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  lines.setAttribute("aria-hidden", "true");
+  const back = aside.filter((n) => step[block.arrows[n].end] <= step[block.arrows[n].start]);
+  const over = aside.filter((n) => !back.includes(n));
+  const wordy = (list) => list.some((n) => block.arrows[n].label);
+  const canvas = h("div", { class: "canvas" }, steps, lines, labels);
+
+  const draw = () => {
+    const width = node.clientWidth - 28;
+    if (width <= 0) return;
+    const gap = block.arrows.some((arrow, n) => arrow.label && !aside.includes(n)) ? 92 : 40;
+    const across = (width - gap * (steps.length - 1)) / steps.length >= 92;
+    const lane = across ? 34 : 26;
+    // Room beside the steps for arrows that go back or skip a step.
+    const room = (list) => (list.length ? list.length * lane + (!across && wordy(list) ? 84 : 6) : 0);
+    canvas.className = `canvas ${across ? "across" : "down"}`;
+    canvas.style.gap = `${across ? gap : 44}px`;
+    canvas.style.padding = across ? `${room(over)}px 0 ${room(back)}px` : `0 ${room(back)}px 0 ${room(over)}px`;
+    // On a small screen a wide diagram scrolls sideways instead of being squeezed.
+    const widest = Math.max(...steps.map((column) => column.childElementCount));
+    canvas.style.minWidth = across ? "" : `${room(back) + room(over) + widest * 104 + (widest - 1) * 10}px`;
+    const place = boxes.map((box) => ({ x: box.offsetLeft, y: box.offsetTop, w: box.offsetWidth, h: box.offsetHeight }));
+    const edge = { top: Math.min(...place.map((p) => p.y)), left: Math.min(...place.map((p) => p.x)),
+      bottom: Math.max(...place.map((p) => p.y + p.h)), right: Math.max(...place.map((p) => p.x + p.w)) };
+    lines.setAttribute("width", canvas.offsetWidth);
+    lines.setAttribute("height", canvas.offsetHeight);
+    lines.replaceChildren(...block.arrows.flatMap((arrow, n) => {
+      const from = place[arrow.start], to = place[arrow.end];
+      let path, tip, turn, middle;
+      if (!aside.includes(n)) {
+        const a = across ? [from.x + from.w, from.y + from.h / 2] : [from.x + from.w / 2, from.y + from.h];
+        const b = across ? [to.x - 2, to.y + to.h / 2] : [to.x + to.w / 2, to.y - 2];
+        middle = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+        path = across ? `M${a} C${middle[0]},${a[1]} ${middle[0]},${b[1]} ${b}` : `M${a} C${a[0]},${middle[1]} ${b[0]},${middle[1]} ${b}`;
+        [tip, turn] = [b, across ? 0 : 90];
+      } else {
+        const isBack = back.includes(n);
+        const far = ((isBack ? back : over).indexOf(n) + 1) * lane - 8;
+        if (across) {
+          const y = isBack ? edge.bottom + far : edge.top - far;
+          const a = [from.x + from.w / 2 + 8, isBack ? from.y + from.h : from.y], b = [to.x + to.w / 2 - 8, isBack ? to.y + to.h + 2 : to.y - 2];
+          path = `M${a} V${y} H${b[0]} V${b[1]}`;
+          [tip, turn, middle] = [b, isBack ? -90 : 90, [(a[0] + b[0]) / 2, y]];
+        } else {
+          const x = isBack ? edge.right + far : edge.left - far;
+          const a = [isBack ? from.x + from.w : from.x, from.y + from.h / 2 + 6], b = [isBack ? to.x + to.w + 2 : to.x - 2, to.y + to.h / 2 - 6];
+          path = `M${a} H${x} V${b[1]} H${b[0]}`;
+          [tip, turn, middle] = [b, isBack ? 180 : 0, [x + (isBack ? 44 : -44), (a[1] + b[1]) / 2]];
+        }
+      }
+      if (labels[n]) Object.assign(labels[n].style, { left: `${middle[0]}px`, top: `${middle[1]}px`,
+        maxWidth: `${aside.includes(n) ? (across ? Math.max(120, Math.abs(from.x - to.x) - 24) : 84) : across ? gap - 22 : 200}px` });
+      return [["line", { d: path }], ["tip", { d: "M0,0 L-8,-4.5 L-8,4.5 Z", transform: `translate(${tip}) rotate(${turn})` }]].map(([name, values]) => {
+        const shape = document.createElementNS(lines.namespaceURI, "path");
+        shape.setAttribute("class", name);
+        for (const [key, value] of Object.entries(values)) shape.setAttribute(key, value);
+        return shape;
+      });
+    }));
+  };
+  const node = h("div", { class: "diagram", role: "img", tabindex: "0", "aria-label": block.text }, canvas);
+  new ResizeObserver(draw).observe(node);
+  return node;
+}
+
+// The step each box belongs to, and the arrows that cannot go straight to the next step.
+// Null when the drawing would be too tangled to read.
+function diagramSteps({ boxes, arrows }) {
+  const next = boxes.map((_, i) => arrows.map((arrow, n) => ({ ...arrow, n })).filter((arrow) => arrow.start === i));
+  const back = new Set(), state = [];
+  const visit = (i) => {
+    state[i] = "open";
+    for (const { end, n } of next[i]) {
+      if (state[end] === "open") back.add(n);
+      else if (!state[end]) visit(end);
+    }
+    state[i] = "done";
+  };
+  const reached = new Set(arrows.filter((arrow) => arrow.start !== arrow.end).map((arrow) => arrow.end));
+  for (const first of [true, false]) boxes.forEach((_, i) => { if (!state[i] && (!first || !reached.has(i))) visit(i); });
+  const step = boxes.map(() => 0);
+  for (let round = 0; round < boxes.length; round++) {
+    arrows.forEach((arrow, n) => { if (!back.has(n)) step[arrow.end] = Math.max(step[arrow.end], step[arrow.start] + 1); });
+  }
+  const aside = arrows.map((_, n) => n).filter((n) => back.has(n) || step[arrows[n].end] - step[arrows[n].start] > 1);
+  const widest = Math.max(...step.map((n) => step.filter((other) => other === n).length));
+  return arrows.length && boxes.length <= 14 && aside.length <= 3 && widest <= 4 ? { step, aside } : null;
+}
+
+function diagramLines(block) {
+  return h("div", { class: "diagram" }, block.paths.map((line) => h("p", {}, line.map(([label, text], i) => h("span", { class: "step" },
+    i > 0 && h("span", { class: "arrow" }, label && h("em", {}, label), " → "), h("span", { class: "box" }, text))))));
+}
+
+function tableView([head, ...rows]) {
+  return h("div", { class: "table", tabindex: "0" }, h("table", {}, h("thead", {}, h("tr", {}, head.map((cell) => h("th", { scope: "col" }, cell)))),
+    h("tbody", {}, rows.map((row) => h("tr", {}, row.map((cell) => h("td", {}, cell)))))));
+}
+
+// Models sometimes mark code with backticks. Everything else stays plain text.
+function rich(text) {
+  return String(text).split(/`([^`]+)`/).map((part, i) => (i % 2 ? h("code", {}, part) : part));
+}
+
+// Copying
+
+// Every text is made in two versions: Markdown, or text without any marks.
+const listing = (title, body, md) => `${md ? `## ${title}` : title}\n\n${body}`;
+const listText = (entries) => entries.map((entry) => `- ${entry.text ?? entry}`).join("\n");
+
+function topicText(topic, md) {
+  const body = [topic.text, (topic.points ?? []).map((point) => `- ${point}`).join("\n")].filter(Boolean).join(md ? "\n\n" : "\n");
+  return [md ? `### ${topic.title}` : topic.title, body,
+    ...blocksOf(topic).map((block) => (md ? `**${block.label}**\n\n${block.markdown}` : `${block.label}\n${block.text}`))].join("\n\n");
+}
+
+const topicsText = (topics, md) => topics.map((topic) => topicText(topic, md)).join("\n\n");
+
+function reportText(result, md) {
+  const filled = (list) => (list ?? []).filter((name) => result[name]?.length);
+  return [
+    session.post.source.url,
+    ...filled(result.lead).map((name) => listing(t(name), topicsText(result[name], md), md)),
+    listing(result.question || t("summary"), result.answer_failed ? t("answer_failed") : result.answer.text, md),
+    ...filled(result.sections).map((name) => listing(t(name), listText(result[name]), md)),
+  ].filter(Boolean).join("\n\n");
+}
+
+// One menu for every copy button. The browser closes it on Escape or a click elsewhere.
+const copyMenu = h("div", { class: "copy-menu", popover: "auto", role: "group" });
+document.body.append(copyMenu);
+addEventListener("scroll", () => copyMenu.matches(":popover-open") && copyMenu.hidePopover(), { passive: true });
+
+function copyButton(text, name = t("copy")) {
+  let timer;
+  const button = h("button", { class: "copy", type: "button", "aria-haspopup": "true", onclick: () => {
+    const say = (message) => {
+      button.firstChild.data = announce.textContent = message;
+      clearTimeout(timer);
+      timer = setTimeout(() => { button.firstChild.data = name; }, 2000);
+    };
+    const choice = (label, md) => h("button", { type: "button", onclick: () => {
+      copyMenu.hidePopover();
+      Promise.resolve().then(() => navigator.clipboard.writeText(text(md))).then(() => say(t("copied")), () => say(t("copy_failed")));
+    } }, label);
+    copyMenu.replaceChildren(choice(t("copy_markdown"), true), choice(t("copy_text"), false));
+    copyMenu.showPopover();
+    const at = button.getBoundingClientRect();
+    const below = at.bottom + 6 + copyMenu.offsetHeight <= innerHeight;
+    copyMenu.style.top = `${below ? at.bottom + 6 : at.top - 6 - copyMenu.offsetHeight}px`;
+    copyMenu.style.left = `${Math.max(8, at.right - copyMenu.offsetWidth)}px`;
+    copyMenu.firstChild.focus({ preventScroll: true });
+  } }, name, h("span", { class: "caret", "aria-hidden": "true" }));
+  return button;
 }
 
 function references(ids = []) {
-  const items = [...new Set(ids)].map(evidence).filter(Boolean);
+  const cited = [...new Set(ids)].map(evidence).filter(Boolean);
+  // The panel shows a photo together with its text, so one reference is enough.
+  const items = cited.filter((e) => e.kind !== "ocr" || !e.photo || !cited.some((other) => other.kind === "photo" && other.photo === e.photo));
   if (!items.length) return null;
   const buttons = items.map((item) => h("button", {
     class: `ref ${item.kind}`, type: "button", "data-evidence": item.id, "aria-pressed": String(chosen === item.id),
     onclick: (e) => show(item.id, e.currentTarget),
-  }, [t(item.kind), when(item)].filter(Boolean).join(" ")));
+  }, [kindName(item), when(item)].filter(Boolean).join(" ")));
   const extra = buttons.length > REFS_SHOWN + 1 ? buttons.slice(REFS_SHOWN) : [];
   for (const button of extra) button.hidden = true;
   const more = extra.length > 0 && h("button", {
@@ -815,7 +1147,7 @@ function panel(post) {
   const { source } = post;
   const timed = post.evidence.filter((e) => e.start_s !== null);
   const duration = source.duration_seconds;
-  const cited = new Set(session.results.flatMap((r) => [r.answer, ...r.observations, ...r.interpretations, ...r.conflicts].flatMap((c) => c.evidence)));
+  const cited = new Set(session.results.flatMap((r) => [r.answer, ...(r.identifications ?? []), ...(r.explanations ?? []), ...r.observations, ...r.interpretations, ...r.conflicts].flatMap((c) => c.evidence)));
   const node = h("aside", { class: "card panel", id: "panel", "aria-label": t("evidence") });
   const stage = h("div", { id: "stage" });
   if (post.has_video) {
@@ -826,6 +1158,12 @@ function panel(post) {
     stage.append(player);
   }
   node.append(stage);
+  const photos = post.evidence.filter((e) => e.kind === "photo");
+  if (photos.length) {
+    node.append(h("div", { class: "photos", role: "group", "aria-label": t("photos") }, photos.map((e) => h("button", {
+      type: "button", "data-evidence": e.id, "aria-pressed": String(chosen === e.id), "aria-label": `${t("photo")} ${e.photo}`, onclick: () => show(e.id),
+    }, h("img", { src: `/media/${e.id}?${post.id}`, alt: "", loading: "lazy" }), h("span", { "aria-hidden": "true" }, String(e.photo))))));
+  }
 
   if (duration && timed.length) {
     const head = h("div", { class: "playhead", style: { left: "0%" } });
@@ -851,7 +1189,7 @@ function panel(post) {
   node.append(h("details", { open: panel.open || null, ontoggle: (e) => { panel.open = e.target.open; } },
     h("summary", {}, t("all_evidence")),
     h("div", { class: "all" }, list.map((e) => h("button", { type: "button", "data-evidence": e.id, "aria-pressed": String(chosen === e.id), onclick: () => show(e.id) },
-      h("time", {}, when(e) || t(e.kind)), h("span", {}, e.text ?? t(e.kind)))))));
+      h("time", {}, e.photo ? `${t("photo")} ${e.photo}` : when(e) || t(e.kind)), h("span", {}, e.text ?? t(e.kind)))))));
   if (source.url) {
     node.append(h("div", { class: "actions" },
       h("a", { class: "button", href: source.url, target: "_blank", rel: "noreferrer" }, t("open_post", { platform: about.platforms[source.platform] })),
@@ -864,10 +1202,17 @@ function panel(post) {
 function sourceText() {
   const item = evidence(chosen);
   if (!item) return h("p", { class: "small muted" }, t("choose_evidence"));
-  return h("div", { class: `source-text ${item.kind}` },
-    h("strong", { class: "small" }, [t(item.kind), when(item)].filter(Boolean).join(" · "), item.unclear && ` (${t("unclear")})`),
-    item.text && h("blockquote", {}, item.text),
-    item.kind === "frame" && h("img", { class: "still", src: `/media/${item.id}?${session.post.id}`, alt: `${t("frame")} ${when(item)}` }),
+  // A photo and the text read from it are always shown together.
+  const same = (kind) => session.post.evidence.find((e) => e.kind === kind && e.photo === item.photo);
+  const picture = item.photo ? same("photo") : item.kind === "frame" && item;
+  const words = item.photo ? same("ocr") : item.text && item;
+  const title = item.photo ? `${t("photo")} ${item.photo}` : [kindName(item), when(item)].filter(Boolean).join(" · ");
+  const src = picture && `/media/${picture.id}?${session.post.id}`;
+  return h("div", { class: `source-text ${(words || item).kind}` },
+    h("strong", { class: "small" }, title, !item.photo && item.unclear && ` (${t("unclear")})`),
+    picture && h("a", { href: src, target: "_blank", title: t("open_full") }, h("img", { class: "still", src, alt: `${title}. ${t("open_full")}` })),
+    words && h("div", { class: "head" }, h("span", { class: "small muted" }, item.photo && kindName(words), item.photo && words.unclear && ` (${t("unclear")})`), copyButton((md) => (md ? words.text.split("\n").map((line) => `> ${line}`).join("  \n") : words.text))),
+    words && h("blockquote", { tabindex: "0" }, words.text),
     cameFrom && h("button", { class: "button back", type: "button", onclick: () => { cameFrom?.scrollIntoView({ block: "center" }); cameFrom?.focus({ preventScroll: true }); } }, t("back_to_report")));
 }
 
@@ -882,7 +1227,7 @@ function show(id, origin = null) {
     if (node.hasAttribute("aria-pressed")) node.setAttribute("aria-pressed", String(on));
     else node.classList.toggle("chosen", on);
   }
-  announce.textContent = [t(item.kind), when(item), item.text].filter(Boolean).join(" ");
+  announce.textContent = [kindName(item), when(item), item.text].filter(Boolean).join(" ");
   if (origin && matchMedia("(max-width: 860px)").matches) document.getElementById("panel").scrollIntoView({ block: "start" });
 }
 
@@ -940,6 +1285,7 @@ async function enter(id) {
   render();
   poll();
   if (session.window) followWindow();
+  changeGemini("");
   // Shows waiting requests in the header. A problem is shown when the page is opened.
   call("/api/friends").then((list) => { friends ??= list; if (view === "main") renderActions(); }).catch(() => {});
   // Tells the server this page is still open, so it keeps the material on this computer.

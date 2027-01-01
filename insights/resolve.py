@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit
 
 from .errors import Rejected, Unreachable
-from .platforms import HOSTS, KEPT, PLATFORMS, is_photo, is_short, match_post
+from .platforms import HOSTS, KEPT, PLATFORMS, is_short, match_post
 
 MAX_REDIRECTS = 5
 
@@ -61,8 +61,6 @@ def resolve(link, redirect=redirect_target):
             for target in (parts.path, f"{parts.path}?{kept}"):
                 if found := match_post(platform, host, target):
                     return Post(platform, *found)
-            if is_photo(platform, parts.path):
-                raise Rejected("photo_post")
             if re.match(r"/(?:login|accounts/login)\b", parts.path):
                 if not given.get("next"):
                     raise Rejected("post_blocked")

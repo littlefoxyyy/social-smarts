@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 from starlette.testclient import TestClient
 
-from conftest import LINK, FakeClerk, FakeModel, FakeSource, report, stored
+from conftest import LINK, FakeAccounts, FakeClerk, FakeModel, FakeSource, report, stored
 from insights.errors import Blocked, InsightsError, ModelError, Unreachable
 from server import create_app
 
@@ -25,7 +25,7 @@ def start(store, history):
 
     def build(*replies, **options):
         model = FakeModel(*(replies or [report()]))
-        client = TestClient(create_app(FakeClerk(), history, store, model, **options), base_url="http://localhost")
+        client = TestClient(create_app(FakeClerk(), history, store, FakeAccounts(model), **options), base_url="http://localhost")
         client.__enter__()
         opened.append(client)
         assert client.get("/").status_code == 200
@@ -124,7 +124,7 @@ def test_closed_page_is_cleaned_up(start, store):
 
 
 def test_stopping_the_app_deletes_its_material(store, history):
-    with TestClient(create_app(FakeClerk(), history, store, FakeModel(report())), base_url="http://localhost") as client:
+    with TestClient(create_app(FakeClerk(), history, store, FakeAccounts(FakeModel(report()))), base_url="http://localhost") as client:
         sign_in(client)
         analyze(client, text="Halo")
         assert list(store.root.iterdir())
@@ -337,7 +337,7 @@ def test_failed_save_keeps_the_answer_and_can_be_repeated(start, history, monkey
     calls = len(client.model.requests)
     client.post("/api/save", headers=SAFE)
     assert wait(client)["error"] is None and len(past(client)["items"]) == 1
-    assert len(client.model.requests) == calls                        # saving again asks Claude nothing
+    assert len(client.model.requests) == calls                        # saving again asks the model nothing
 
 
 def test_failed_delete_is_reported(start, history, monkeypatch):
@@ -369,7 +369,7 @@ def test_video_and_frames_come_back_from_history(start, tmp_path):
 
 
 def test_hosted_site_answers_to_its_own_name_with_a_secure_cookie(store, history):
-    app = create_app(FakeClerk(), history, store, FakeModel(report()), host="insights.example.com")
+    app = create_app(FakeClerk(), history, store, FakeAccounts(FakeModel(report())), host="insights.example.com")
     with TestClient(app, base_url="https://insights.example.com") as client:
         client.headers["Authorization"] = "Bearer user_ana"
         cookie = client.post("/api/sign-in", headers=SAFE).headers["set-cookie"].lower()
@@ -393,7 +393,7 @@ def test_only_a_few_jobs_run_at_once(store, history):
             running -= 1
         return report()
 
-    with TestClient(create_app(FakeClerk(), history, store, FakeModel(slow)), base_url="http://localhost") as client:
+    with TestClient(create_app(FakeClerk(), history, store, FakeAccounts(FakeModel(slow))), base_url="http://localhost") as client:
         people = []
         for number in range(MAX_JOBS + 2):
             client.cookies.clear()

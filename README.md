@@ -2,7 +2,7 @@
 
 Paste a link to one social media post, or upload a video you may use, and get an explanation in which every point leads back to the speech, on-screen text, frame or caption it came from.
 
-The platform is detected from the link. It uses Claude through Claude Code, Indonesian or English reports.
+The platform is detected from the link. In the web app, each user's own Gemini account writes the reports, through Google Antigravity. The command line uses Claude through Claude Code. Reports are in Indonesian or English.
 
 ## Set up
 
@@ -12,7 +12,21 @@ You need macOS, [uv](https://docs.astral.sh/uv/) and FFmpeg.
 uv venv --python 3.13 .venv && uv pip install --python .venv/bin/python -r requirements.txt
 ```
 
-Reports are written by Claude through [Claude Code](https://claude.com/claude-code), using the account you are signed in to. No API key is needed; reports count toward your Claude plan's usage limits. To sign in, run `claude` in a terminal and type `/login`.
+The web app needs Google's [Antigravity CLI](https://antigravity.google), `agy`, on the computer that runs it. The command line needs [Claude Code](https://claude.com/claude-code) instead, signed in: run `claude` in a terminal and type `/login`. Neither needs an API key.
+
+### Gemini accounts
+
+After signing in to the app, each user connects their own Google account once, before the first analysis:
+
+1. Select **Masuk dengan Google** (Sign in with Google), then open Google's sign-in page.
+2. Sign in there. Antigravity's page then shows a code. Paste it into the app.
+3. Choose a model. The list comes from Antigravity and holds only the models that account may use. The choice is remembered, and can be changed before every question.
+
+- Under the model, the app shows every usage limit Antigravity reports for that account, such as 5-hour, daily or weekly, with what is left and when it is full again. Which limits exist depends on the plan. They are read again after each report.
+- Every user has a separate Antigravity login, model list and choice on the server. Reports count toward that user's own Antigravity limits. Nobody can use another user's login.
+- Logins are kept in `~/Library/Application Support/Social Media Insights/Antigravity`, one folder per user, until the user selects **Putuskan** (Disconnect) under **Akun** (Accounts). They are not encrypted against whoever runs the computer.
+- The app runs the unmodified `agy` and does not read the login it stores. Google's terms allow running `agy` this way. They forbid using its login in other software, and sharing one account between users. They do not say whether a website may keep logins for its visitors, so check [the terms](https://antigravity.google/terms) before you host this for others.
+- Under those terms Google staff may view what is sent, and users must be 18 or over.
 
 ### Login and history
 
@@ -49,18 +63,18 @@ Labels are for your own entries, and only you see them, also when you share an e
 
 ## What you get
 
-Without a question: a summary, insights into what the content is really about, and its key points. With a question: a direct answer first, then what supports it. You can ask for the summary later too.
+Without a question, in this order: what is in the content (every photo, or every part of the video), an explanation of it, a summary, and insights into what the content is really about. Each item has its key points, and diagrams, charts, code, prompts, tables and other useful text can be copied as Markdown or as text. Diagrams become Mermaid, charts become the table behind them, and values read from an axis are marked as estimates. With a question: a direct answer first, then what supports it. You can ask for the summary later too.
 
 ## Platforms
 
 | Platform | From a link | Checked on 31 December 2026 with |
 |---|---|---|
 | YouTube | Videos and Shorts, with title and description | A real post: details and format choice |
-| Instagram | Reels and videos; the caption of photo posts | Real posts: details and format choice |
-| X | Posts with or without video | A real text post, through to the report |
+| Instagram | Reels, videos and photos, with every photo of an album | Real posts: a photo read, video details and format choice |
+| X | Posts with text, photos or video | A real text post, through to the report |
 | Facebook | Public Reels and videos; many posts need a login | A real Reel: details and format choice. An older video was refused |
-| LinkedIn | Posts with video | A real post: details and format choice |
-| TikTok | Videos | Link rules only |
+| LinkedIn | Posts with video or photos | Real posts: a photo read, video details and format choice. LinkedIn sometimes refuses; try again |
+| TikTok | Videos and photo posts | A real post with 16 photos, through to the report |
 | Threads | Recognized, but it shares no post content: paste the text or upload the video | The public embed, which holds no text |
 
 ### Accounts
@@ -72,7 +86,7 @@ Public posts need no account. When a post needs one, select **Masuk ke ...** (Si
 - Logins are stored in `~/Library/Application Support/Social Media Insights/Login`, a Firefox profile only your user account can read. Firefox does not encrypt login cookies, so anyone who can use your Mac account could copy them. **Hapus semua login** (Delete all logins) deletes the folder.
 - Every post is tried without a login first. A login is used only when that fails.
 - Disconnecting removes the login from this computer. To end the session at the platform too, use its own security settings.
-- Platforms may limit accounts used by automated apps, so use this sparingly. Private posts are sent to Claude like any other post.
+- Platforms may limit accounts used by automated apps, so use this sparingly. Private posts are sent to the AI model like any other post.
 - Threads cannot be read even with a login.
 - Logins saved with **Masuk** belong to this Mac, not to one app user. Everyone who signs in to the app on this Mac can use them.
 
@@ -106,12 +120,14 @@ The first video with speech downloads the transcription model once (Whisper smal
 | Sent to | What |
 | --- | --- |
 | The platform in the link | The request for the post, when you use a link |
-| Anthropic, through Claude Code | Caption, creator name, public counts, transcript, on-screen text, up to 20 frames and your question |
+| Google, through the user's Antigravity account (web app), or Anthropic, through Claude Code (command line) | Caption, creator name, public counts, transcript, text in the pictures, up to 20 frames and photos and your question |
 
 | Clerk | Your sign-in details, when you sign in to the web app |
 | Cloudflare R2 and D1 | From the web app: the video, its frames, the evidence, your questions and the answers, under your user ID; also your friend name and code, your friends, what you share, and your labels |
 
-Transcription and text recognition run locally. What Anthropic keeps follows the privacy settings of your Claude account.
+Transcription and text recognition run locally. What Google or Anthropic keeps follows the settings and terms of the account used.
+
+Antigravity is an agent too, and has no switch that turns its tools off. The app denies commands, writing, browsing and the folders that hold keys and logins, stops a report as soon as the model opens anything but the post's own frames, and deletes the conversation from this computer afterwards.
 
 Claude Code is normally an agent that can run commands. The app starts it with every tool, connected service, hook and personal setting turned off, in an empty folder, and saves no conversation. If any tool is still on, or an API key would be billed, the app stops the call.
 
@@ -123,11 +139,11 @@ On this computer, media and evidence are in `data/`, readable only by your macOS
 
 | Environment variable | Default | Purpose |
 | --- | --- | --- |
-| `INSIGHTS_CLAUDE_MODEL` | `claude-opus-5-6` | Claude model |
+| `INSIGHTS_CLAUDE_MODEL` | `claude-opus-5-6` | Claude model, for the command line |
+| `INSIGHTS_ANTIGRAVITY_DIR` | see above | Where users' Antigravity logins are kept |
 | `INSIGHTS_WHISPER_MODEL` | `small` | `medium` is more accurate and slower |
 | `INSIGHTS_DATA_DIR` | `data/` | Where material is kept |
 | `INSIGHTS_PUBLIC_URL` | none | The https address of a hosted site |
-| `INSIGHTS_ANTHROPIC_API_KEY` | none | Pays for reports on a hosted site instead of a Claude plan |
 | `INSIGHTS_BIND` | `127.0.0.1` | The address the server listens on |
 
 ## Host it for other people
@@ -137,15 +153,16 @@ On this computer, media and evidence are in `data/`, readable only by your macOS
 On a hosted site, text recognition uses RapidOCR instead of Apple's Vision, signing in to platforms through Firefox is off, so only public posts and uploads work, and at most three posts or questions are worked on at once. Material is kept on the server for the times given above.
 
 1. Copy the project to the server, without `data/`. Put `.env` beside `compose.yaml` and run `chown 10001 .env && chmod 600 .env`, so only the app's user can read it.
-2. Add `INSIGHTS_ANTHROPIC_API_KEY=` with an Anthropic API key to that `.env`. Give the key a spending limit: every visitor's report is billed to it.
-3. In Clerk, choose who may sign up. By default anyone can.
-4. Start it, with the name of the proxy's Docker network:
+2. In Clerk, choose who may sign up. By default anyone can.
+3. Start it, with the name of the proxy's Docker network:
 
 ```bash
 INSIGHTS_PUBLIC_URL=https://insights.example.com PROXY_NETWORK=pg-net docker compose up -d --build
 ```
 
-5. Point the proxy at `social-smarts:8600`.
+4. Point the proxy at `social-smarts:8600`.
+
+Visitors connect their own Google accounts, so the site pays for no reports. Their logins are in the `accounts` volume: keep it private, and leave it out of shared backups.
 
 ## Test
 
@@ -163,9 +180,9 @@ The media tests use the macOS voice "Damayanti" (System Settings > Accessibility
 
 ## Limits of this release
 
-- TikTok photo posts, Threads links and live videos are rejected with an explanation.
-- In a post with several photos or videos, only the first video is read. The report says how many were not.
-- Photos behind a link are not read yet, only the text posted with them.
+- Threads links and live videos are rejected with an explanation.
+- Every photo in a post is read, up to 35. The model sees at most 20 images per question, spread over the post; the text in the others is still read. Of several videos, only the first is read. The report says how many were not.
+- Photos in Facebook posts are not read, and photos cannot be uploaded yet. The music or speech of a photo post is not read either.
 - Videos over 60 minutes are rejected.
 - The citation check proves that a reference exists and that quoted words match. It does not prove that the evidence supports the claim, or that the post is true.
 - Text recognition uses Apple's Vision framework, so it needs macOS.

@@ -49,9 +49,37 @@ def extract(assets, folder, read_text=None, transcribe=None):
         coverage["visuals"] = coverage["screen_text"] = Coverage(
             status="failed" if has_video else status
         )
+    if assets.photos or assets.photos_failed:
+        if not assets.video:
+            del coverage["visuals"], coverage["screen_text"]     # there is no video to speak of
+        photos, coverage["photos"], coverage["photo_text"] = _photos(assets, read_text or ocr_module.read_text)
+        items += photos
     if assets.other_media:
         coverage["other_media"] = Coverage(status="unavailable", method="first_video_only", count=assets.other_media)
     return items, coverage, duration
+
+
+def _photos(assets, read_text):
+    items, unread, found = [], 0, 0
+    for position, path in assets.photos:
+        items.append(Evidence(kind="photo", method="post_photo", photo=position, image=path.name))
+        try:
+            lines = [(text, score) for text, score in read_text(path) if score >= 0.3]
+        except Exception as error:
+            log.warning("text recognition failed: %s", type(error).__name__)
+            unread += 1
+            continue
+        if lines:
+            found += 1
+            items.append(Evidence(kind="ocr", text="\n".join(text for text, _ in lines), method="local_ocr",
+                                  photo=position, unclear=any(score < 0.5 for _, score in lines)))
+    if not assets.photos:
+        return [], Coverage(status="failed"), Coverage(status="failed")
+    photos = Coverage(status="partial" if assets.photos_failed else "available", method="post_photo", count=len(assets.photos))
+    incomplete = unread or assets.photos_failed
+    text = Coverage(status="failed" if unread == len(assets.photos) else "partial" if incomplete else "available" if found else "absent",
+                    method="local_ocr", count=found)
+    return items, photos, text
 
 
 def _speech(assets, has_audio, has_video, status, transcribe):

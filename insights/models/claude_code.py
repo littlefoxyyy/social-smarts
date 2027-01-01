@@ -20,7 +20,7 @@ from PIL import Image
 from pydantic import ValidationError
 
 from ..errors import ModelError
-from .base import INSTRUCTIONS, BadFormat, Report
+from .base import INSTRUCTIONS, BadFormat, Report, report_schema
 
 LONG_EDGE = 1280
 TIMEOUT_SECONDS = 300
@@ -55,7 +55,7 @@ class ClaudeCode:
             "--disable-slash-commands",
             "--no-session-persistence",    # keep no copy of the conversation
             "--system-prompt", INSTRUCTIONS,
-            "--json-schema", json.dumps(Report.model_json_schema()),
+            "--json-schema", json.dumps(report_schema()),
             "--input-format", "stream-json",
             "--output-format", "stream-json",
             "--verbose",
@@ -66,7 +66,7 @@ class ClaudeCode:
             raise ModelError("model_missing")
         content = [{"type": "text", "text": "<post>\n" + request.evidence_text() + "\n</post>"}]
         for evidence_id, path in request.images:
-            content += [{"type": "text", "text": f"Frame {evidence_id}:"}, _image(path)]
+            content += [{"type": "text", "text": f"Image {evidence_id}:"}, _image(path)]
         content.append({"type": "text", "text": request.task_text()})
         message = {"type": "user", "message": {"role": "user", "content": content}}
 

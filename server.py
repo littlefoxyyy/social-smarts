@@ -29,9 +29,10 @@ from insights.friends import Friends
 from insights.history import ID, History
 from insights.labels import Labels
 from insights.login import installed, read_logins
-from insights.models.claude_code import ClaudeCode
+from insights.models.antigravity import MAX_IMAGES, Antigravity
 from insights.platforms import HOSTS, PLATFORMS
-from insights.render import coverage_rows, section_order, to_json, to_markdown
+from insights.blocks import blocks
+from insights.render import coverage_rows, lead_sections, section_order, to_json, to_markdown
 from insights.settings import MissingSettings, load, public_host
 from insights.sources.upload import SUFFIXES
 from insights.store import Store
@@ -93,7 +94,7 @@ class Session:
         self.shared_by = None
 
 
-def create_app(clerk, history, store=None, model=None, idle_seconds=IDLE_SECONDS, window=None, host=None):
+def create_app(clerk, history, store=None, accounts=None, idle_seconds=IDLE_SECONDS, window=None, host=None):
     """host is the public name of a hosted site, reached over HTTPS. Without it, only this computer can connect."""
     security = {**SECURITY, "Content-Security-Policy": content_policy(clerk.domain)}
     window = window or LoginWindow()
@@ -101,7 +102,7 @@ def create_app(clerk, history, store=None, model=None, idle_seconds=IDLE_SECONDS
     window_cancelled = False
     friends, labels = Friends(history.database), Labels(history.database)
     store = store or Store()
-    model = model or ClaudeCode()
+    accounts = accounts or Antigravity()          # every user's own Gemini login
     sessions: dict[str, Session] = {}
     jobs = asyncio.Semaphore(MAX_JOBS)
     uploads = tempfile.TemporaryDirectory(prefix="insights-upload-")
@@ -128,6 +129,7 @@ def create_app(clerk, history, store=None, model=None, idle_seconds=IDLE_SECONDS
         for key in list(sessions):
             end(key)
         uploads.cleanup()
+        await asyncio.to_thread(accounts.close)
         await asyncio.to_thread(window.close)
 
     def from_page(request):
@@ -191,6 +193,7 @@ def create_app(clerk, history, store=None, model=None, idle_seconds=IDLE_SECONDS
         session.task = asyncio.create_task(run())
 
     def answer(session, progress):
+        model = accounts.account(session.user).model()
         session.results.append(
             ask(session.record, session.question, model, store, session.language, progress)
         )
@@ -207,6 +210,7 @@ def create_app(clerk, history, store=None, model=None, idle_seconds=IDLE_SECONDS
         error = session.error
         return {
             "step": session.step,
+            "gemini": accounts.account(session.user).state(),
             "logins": dict.fromkeys(window.saved, "window") | {name: browser for name, (browser, _) in session.logins.items()},
             "window": window.platform,
             "window_error": window_error and {k: problem(window_error, k) for k in LANGUAGES},
@@ -232,18 +236,23 @@ def create_app(clerk, history, store=None, model=None, idle_seconds=IDLE_SECONDS
             "can_refresh": bool(session.link),
             "coverage": {k: coverage_rows(record, k, last) for k in LANGUAGES},
             "evidence": [
-                e.model_dump(include={"id", "kind", "text", "start_s", "end_s", "unclear"}) for e in record.evidence
+                e.model_dump(include={"id", "kind", "text", "photo", "start_s", "end_s", "unclear"}) for e in record.evidence
             ],
         }
 
     def describe_result(result):
+        report = result.report.model_dump()
+        for name in ("identifications", "explanations"):
+            for shown, topic in zip(report[name], getattr(result.report, name)):
+                shown["blocks"] = blocks(topic)
         return {
             "question": result.question,
+            "lead": lead_sections(result.question),
             "sections": section_order(result.question),
             "model": result.model,
             "answer_failed": result.answer_failed,
             "claims_removed": result.claims_removed,
-            **result.report.model_dump(),
+            **report,
         }
 
     # Pages and API
@@ -279,7 +288,7 @@ def create_app(clerk, history, store=None, model=None, idle_seconds=IDLE_SECONDS
     async def about(request):
         return JSONResponse({
             "text": {k: {name: pair[i] for name, pair in TEXT.items()} for i, k in enumerate(LANGUAGES)},
-            "model": model.name, "provider": model.provider, "max_images": model.max_images,
+            "max_images": MAX_IMAGES,
             "platforms": {name: p.label for name, p in PLATFORMS.items()}, "hosts": HOSTS,
             "browsers": installed(), "window": window.available(),
             "sites": {name: p.login_page for name, p in PLATFORMS.items() if p.login_page},
@@ -343,6 +352,7 @@ def create_app(clerk, history, store=None, model=None, idle_seconds=IDLE_SECONDS
 
         def work(progress):
             try:
+                accounts.account(session.user).model()    # without a login, stop before anything is downloaded
                 if link:
                     session.record = prepare(link, session.owner, store, progress, refresh, login=login)
                 else:
@@ -385,6 +395,28 @@ def create_app(clerk, history, store=None, model=None, idle_seconds=IDLE_SECONDS
         session.drop_upload()
         session.clear()
         return JSONResponse(describe(session))
+
+    # The user's own Antigravity account, which writes the reports
+
+    def gemini(change, *fields):
+        """Run one step on the user's account, then send the whole state."""
+        async def run(request):
+            values = []
+            if request.method == "GET":
+                session = current(request)
+            else:
+                data = await body(request) if fields else {}
+                session = current(request, changes=True)
+                values = [words(data, name, 4000) for name in fields]
+            account = accounts.account(session.user)
+
+            def work():
+                getattr(account, change)(*values)
+                return describe(session)
+
+            return await result(work)
+
+        return run
 
     # History. The user always comes from the session, never from the request.
 
@@ -616,6 +648,13 @@ def create_app(clerk, history, store=None, model=None, idle_seconds=IDLE_SECONDS
             Route("/api/friends/{code}", signed_in(remove_friend), methods=["DELETE"]),
             Route("/api/history/{id}/open", signed_in(open_past), methods=["POST"]),
             Route("/api/history/{id}", signed_in(delete_past), methods=["DELETE"]),
+            Route("/api/gemini", signed_in(gemini("refresh"))),
+            Route("/api/gemini", signed_in(gemini("sign_out")), methods=["DELETE"]),
+            Route("/api/gemini/limits", signed_in(gemini("refresh_limits"))),
+            Route("/api/gemini/sign-in", signed_in(gemini("start_sign_in")), methods=["POST"]),
+            Route("/api/gemini/sign-in", signed_in(gemini("finish_sign_in", "code")), methods=["PUT"]),
+            Route("/api/gemini/sign-in", signed_in(gemini("cancel_sign_in")), methods=["DELETE"]),
+            Route("/api/gemini/model", signed_in(gemini("choose", "model")), methods=["PUT"]),
             Route("/api/save", signed_in(save_again), methods=["POST"]),
             Route("/api/session", signed_in(show)),
             Route("/api/upload", signed_in(upload), methods=["POST"]),
@@ -669,7 +708,7 @@ def main():
     if public:
         describe_as_hosted()
     print(f"Social Media Insights: {public or url}  (Ctrl+C to stop)")
-    app = create_app(clerk, history, model=ClaudeCode(api_key=keys["INSIGHTS_ANTHROPIC_API_KEY"]), host=host)
+    app = create_app(clerk, history, host=host)
     config = uvicorn.Config(app, host=os.environ.get("INSIGHTS_BIND", "127.0.0.1"), port=PORT, log_level="warning")
     server = uvicorn.Server(config)
 
